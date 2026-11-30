@@ -13,9 +13,11 @@ Arguments: `$ARGUMENTS`
 
 One command does all of it: `scripts/land.py` commits, pushes, opens the PR (or reuses
 the branch's open one), and gets it merged. Nothing waits on a person, and nothing runs
-a gate in front of the merge, with one exception the script decides for you: a change to
-a path the project's `.devkit.toml` lists under `[delivery] guarded` -- the code that
-transacts money -- waits for its CI gate, then merges itself.
+a gate in front of the merge -- no hook at the commit or the push, and no CI on the PR --
+with one exception the script decides for you: a change to a path the project's
+`.devkit.toml` lists under `[delivery] guarded` -- the code that transacts money -- waits
+for its CI gate, then merges itself. Every other check runs on the default branch after
+the merge.
 
 1. Read the change: `git status --short`, then the diff of each file with the Read
    tool. Run no tests or linter for this: every check runs after the merge, and a red
@@ -40,7 +42,12 @@ transacts money -- waits for its CI gate, then merges itself.
    - **merges itself once its gate is green** -- it touched a guarded path;
    - **conflicts** -- the scheduled fix pass sends a resolver, and it merges after;
    - **the queue merges it** -- GitHub had not decided mergeability yet;
-   - **held** -- the person asked for `hold`, and it waits for them.
+   - **held** -- the person asked for `hold`, and it waits for them;
+   - **held, waits for the devkit release** -- the change uses a `.devkit.toml` key the
+     project's pinned devkit does not know (version skew, `scripts/land_check.py`). The
+     fix pass releases it once a release that knows the key is adopted. Use only keys
+     the project's own `scripts/hooks/harness_config.py` defines unless that wait is
+     what you want; a key devkit's `main` added is not there until a release.
 
 None of those is a job for the person, so never end with "you need to merge" or "after
 this merges, run ...". Anything that must happen later goes in a task file in the same

@@ -7,7 +7,7 @@ Three tiers, in shapes that are not variations of each other:
 | --- | --- | --- |
 | claude | `<checkout>/.claude/worktrees/<name>` -- *nested* | nothing |
 | codex | `<CODEX_HOME>/worktrees/<repo-hash>/<name>` -- *detached* | nothing |
-| box | `<workspace>/.worktrees/<project>--<topic>` | `worktree.py reconcile` |
+| box | `<projects-root>/.worktrees/<project>--<topic>` | `worktree.py reconcile` |
 
 Four things cut into them and only one is devkit: `claude --worktree <topic>`, a Remote
 Control server started with `--spawn worktree`, and this harness's own quick-pick
@@ -30,12 +30,12 @@ own pointer.
 
 **`TIERS` is the first two rows; `ALL_TIERS` is all three.** The box tier is deliberately
 outside the list `match()` answers for, because a box is not a variant of the others --
-it anchors on the *workspace* rather than on a checkout, so `owning_checkout` has no
+it anchors on the *projects root* rather than on a checkout, so `owning_checkout` has no
 answer for one, and it carries a port lease and a container stack that only
 `worktree.py reap` knows how to release. Every `TIERS` reader would be wrong about a box
 in a different way: the delete menu would offer `git worktree remove` on it and leak the
 lease, the Stop gate would verify the wrong tree, the ledger would file its rows under
-the workspace. What all three tiers do share is their **names**, and that is what is
+the projects root. What all three tiers do share is their **names**, and that is what is
 shared here: `BOXES_DIR_NAME` for the one directory the box tier is, `MARKER_NAMES` for
 a tree walk that must not descend into any of them, and `ALL_TIERS` for a caller whose
 question really is "every worktree root on this machine" -- the mirror in
@@ -116,10 +116,10 @@ TIERS: tuple[Tier, ...] = (
 
 DEFAULT_TIER = TIERS[0]
 
-# The box tier: `<workspace>/.worktrees/<project>--<topic>`, cut by `worktree.py new`,
+# The box tier: `<projects-root>/.worktrees/<project>--<topic>`, cut by `worktree.py new`,
 # holding a port lease and a `COMPOSE_PROJECT_NAME`, destroyed by `worktree.py reconcile`
 # once its PR merges. Kept OUT of `TIERS` -- see the module docstring: it anchors on the
-# workspace, and every function below would answer for it wrongly.
+# projects root, and every function below would answer for it wrongly.
 #
 # The name is here rather than in `worktree.py` because `worktree.py` is a workspace
 # script and the copies that needed it were not -- a Stop hook in a consumer checkout, a
@@ -221,11 +221,11 @@ def is_worktree(path: Path | str, env: dict | None = None) -> bool:
 
 
 def is_box(path: Path | str) -> bool:
-    """Whether `path` is one of the workspace's ephemeral boxes.
+    """Whether `path` is one of the projects root's ephemeral boxes.
 
     Shape only, like `match`, and the shape is one directory: a box is whatever sits
-    directly under `<workspace>/.worktrees/`. No `env`, because unlike the Codex tier
-    this one's location is not configurable -- it is wherever the workspace file is.
+    directly under `<projects-root>/.worktrees/`. No `env`, because unlike the Codex tier
+    this one's location is not configurable -- it is wherever the projects root is.
 
     Separate from `is_worktree` rather than folded into it because the two answers lead
     opposite ways. A box is *managed*: it has a lease, a port and a reaper, and the
@@ -242,7 +242,7 @@ def nested_checkout(path: Path | str, env: dict | None = None) -> Path | None:
     """The checkout owning a *nested* worktree; None for anything else, detached included.
 
     Kept apart from `owning_checkout` because this half is pure and total: it answers for
-    a path that no longer exists, which is what a script resolving its own workspace file
+    a path that no longer exists, which is what a script resolving its own checkout
     from a directory it is about to leave needs. A detached tier has no such answer and
     returning a wrong one would be worse than returning none.
     """

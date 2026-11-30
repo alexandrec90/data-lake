@@ -402,7 +402,7 @@ def module_pattern(module: Path) -> re.Pattern[str]:
     as an ordinary string -- an argv element, an `--ignore=` value, an assertion about a
     log line -- joined that script's corpus, where any `x.main(` in the same file read as
     coverage of its `main`. Writing `scripts/run-tests.py` inside a realistic wrapped
-    command, in a test of `notify-wrap.py`, was enough to make the gate demand
+    command, in a test of a task wrapper, was enough to make the gate demand
     `run-tests.py::main` be deleted from the baseline as "now covered".
 
     So the path spelling now has to sit where a module is *reached*, not merely named:
