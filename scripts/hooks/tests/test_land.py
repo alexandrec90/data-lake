@@ -302,6 +302,91 @@ def test_a_hold_the_person_asked_for_is_neither_labelled_nor_merged(world):
     assert merger.held({"body": github.prs[100]["body"], "labels": []})
 
 
+SCHEMA_SOURCE = (
+    "from dataclasses import dataclass\n\n\n"
+    "@dataclass(frozen=True)\n"
+    "class DeliveryConfig:\n"
+    '    flow: str = "direct"\n'
+    "    guarded: tuple = ()\n"
+)
+
+
+def test_a_key_the_pinned_devkit_does_not_know_is_held_not_merged(world):
+    """2026-11-26: `[delivery] e2e`, known only to devkit's main, merged into five projects
+    and reddened their vendored contract test until a release. Held, it waits for one."""
+    (world.tree / "scripts" / "hooks").mkdir(parents=True)
+    (world.tree / "scripts" / "hooks" / "harness_config.py").write_text(
+        SCHEMA_SOURCE, encoding="utf-8"
+    )
+    (world.tree / ".devkit.toml").write_text(MONEY + 'e2e = "ci"\n', encoding="utf-8")
+    github = FakeGitHub(world)
+    assert run_land(world, github) == land.HELD
+    assert github.labels == {100: ["hold", "devkit-skew", "merge-now"]}
+    body = github.prs[100]["body"]
+    assert "[delivery] e2e" in body and "waits for the devkit release that adds them" in body
+    assert not github.prs[100].get("merged") and not github.merged_by_put()
+
+
+def test_a_key_the_pinned_devkit_knows_lands_as_usual(world):
+    (world.tree / "scripts" / "hooks").mkdir(parents=True)
+    (world.tree / "scripts" / "hooks" / "harness_config.py").write_text(
+        SCHEMA_SOURCE, encoding="utf-8"
+    )
+    (world.tree / ".devkit.toml").write_text('[delivery]\nflow = "direct"\n', encoding="utf-8")
+    assert run_land(world, FakeGitHub(world)) == land.LANDED
+
+
+def test_a_schema_that_cannot_be_read_never_holds(world):
+    """Fail-open: a broken vendored copy is not skew."""
+    (world.tree / "scripts" / "hooks").mkdir(parents=True)
+    (world.tree / "scripts" / "hooks" / "harness_config.py").write_text(
+        "raise RuntimeError('no')\n", encoding="utf-8"
+    )
+    (world.tree / ".devkit.toml").write_text(MONEY + 'e2e = "ci"\n', encoding="utf-8")
+    assert run_land(world, FakeGitHub(world)) == land.LANDED
+
+
+def test_skew_keys_asks_only_of_a_devkit_toml_change_and_fails_open(tmp_path):
+    repo = land.Repo(root=tmp_path, slug=SLUG, default="main")
+    unasked = SimpleNamespace(
+        skew=lambda *_a: pytest.fail("asked of a change with no .devkit.toml")
+    )
+    assert land.skew_keys(repo, ["README.md"], merger, None, unasked) == []
+
+    def no_base(argv, **_kwargs):
+        return subprocess.CompletedProcess(argv, 128, "", "no such path")
+
+    asked = SimpleNamespace(skew=lambda _root, base: ["[delivery] e2e"] if base == {} else [])
+    assert land.skew_keys(repo, [".devkit.toml"], merger, no_base, asked) == ["[delivery] e2e"]
+
+    def no_git(_argv, **_kwargs):
+        raise OSError("git is not installed")
+
+    assert land.skew_keys(repo, [".devkit.toml"], merger, no_git, asked) == []
+
+
+def test_hold_for_skew_labels_and_writes_the_line_once(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+    fake_merger = SimpleNamespace(
+        HOLD_LABEL=merger.HOLD_LABEL, gh=lambda argv, _run: calls.append(argv)
+    )
+    labelled: list[tuple[int, str]] = []
+    monkeypatch.setattr(land, "label", lambda _repo, n, name, _m, _r: labelled.append((n, name)))
+    check = load_module("scripts/land_check.py")
+    repo = land.Repo(root=tmp_path, slug=SLUG, default="main")
+    keys = ["[delivery] e2e"]
+
+    land.hold_for_skew(repo, {"number": 7, "body": "Why."}, keys, fake_merger, None, check)
+    assert labelled == [(7, merger.HOLD_LABEL), (7, check.SKEW_LABEL)]
+    assert calls[0][:4] == ["api", "--method", "PATCH", f"repos/{SLUG}/pulls/7"]
+    assert check.skew_line(keys) in calls[0][-1]
+
+    calls.clear()
+    held = {"number": 7, "body": check.with_skew_line("Why.", keys)}
+    land.hold_for_skew(repo, held, keys, fake_merger, None, check)
+    assert calls == []
+
+
 def test_nothing_to_land_says_so(world):
     with pytest.raises(land.LandError, match="nothing to land"):
         run_land(world, FakeGitHub(world))
@@ -418,6 +503,73 @@ def test_sync_checkout_fast_forwards_and_says_so(world):
     sh(["git", "push", "--quiet", "origin", "HEAD:main"], world.tree)
     said = land.sync_checkout(repo_of(world), subprocess.run)
     assert said.endswith("is at origin/main") and (world.checkout / "s.txt").exists()
+
+
+def test_a_branch_whose_pr_already_merged_lands_from_a_fresh_one(world):
+    """c15b7baa: a new worktree handed a name an earlier PR used, whose push the branch
+    policy refuses for good."""
+    (world.tree / "late.txt").write_text("late\n", encoding="utf-8")
+    github = FakeGitHub(world)
+    github.prs[7] = {"number": 7, "head_ref": "worktree-s1", "merged_at": "2026-11-26"}
+    assert run_land(world, github) == land.LANDED
+    [made] = [pr for number, pr in github.prs.items() if number != 7]
+    assert made["head_ref"].startswith(land.BRANCH_PREFIX)
+
+
+def test_merged_before_reads_a_closed_unmerged_pr_or_no_answer_as_no(world):
+    github, repo = FakeGitHub(world), repo_of(world)
+    github.prs[7] = {"number": 7, "head_ref": "worktree-s1"}
+    assert not land.merged_before(repo, "worktree-s1", merger, github)
+    github.prs[7]["merged_at"] = "2026-11-26"
+    assert land.merged_before(repo, "worktree-s1", merger, github)
+
+    def down(argv, **_kw):
+        return SimpleNamespace(stdout="", stderr="HTTP 503", returncode=1)
+
+    assert not land.merged_before(repo, "worktree-s1", merger, down)
+
+
+def fetch_failing(times: int, said: str):
+    """A runner whose first `times` fetches fail saying `said`; every call recorded."""
+    calls: list[list[str]] = []
+
+    def run(argv, **_kw):
+        calls.append(list(argv))
+        failed = "fetch" in argv and calls.count(list(argv)) <= times
+        return SimpleNamespace(stdout="", stderr=said if failed else "", returncode=int(failed))
+
+    return run, calls
+
+
+def test_fetch_waits_out_a_ref_another_fetch_holds(world):
+    """81293b9c: two fetches in the checkout's shared refs at once."""
+    locked = "error: cannot lock ref 'refs/remotes/origin/main': is at a but expected b"
+    run, calls = fetch_failing(2, locked)
+    slept: list[float] = []
+    land.fetch(repo_of(world), run, slept.append)
+    assert len(calls) == 3 and slept == [land.POLL_EVERY] * 2
+    run, _ = fetch_failing(land.FETCH_TRIES, locked)
+    with pytest.raises(land.LandError, match="cannot lock ref"):
+        land.fetch(repo_of(world), run, lambda _s: None)
+
+
+def test_fetch_raises_any_other_failure_at_once(world):
+    run, calls = fetch_failing(1, "fatal: could not read from remote repository")
+    with pytest.raises(land.LandError, match="could not read"):
+        land.fetch(repo_of(world), run, lambda _s: pytest.fail("slept on a real failure"))
+    assert len(calls) == 1
+
+
+def test_a_fetch_that_fails_after_the_merge_is_said_not_raised(world, monkeypatch):
+    """The PR merged already: the sync is a courtesy, and its failure must not read as
+    the run's (81293b9c)."""
+
+    def refused(*_a, **_kw):
+        raise land.LandError("git fetch --quiet origin main: error: cannot lock ref")
+
+    monkeypatch.setattr(land, "fetch", refused)
+    said = land.sync_checkout(repo_of(world), subprocess.run)
+    assert "left for the scheduled sync" in said and "cannot lock ref" in said
 
 
 def test_sync_checkout_leaves_a_checkout_on_another_branch(world):
