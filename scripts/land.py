@@ -6,9 +6,13 @@ in the person's own checkout, with nobody asked to merge anything. The owner's d
 (2026-11-24): a PR merges as it opens, except one touching the code that transacts money.
 
 1. Commit everything with the given message, on a fresh branch when the checkout is on
-   the default one. No local hook gates it (`git_policy`'s framework is skipped).
+   the default one. No local hook gates it: `git_policy` runs no framework at all.
 2. Push, and open the branch's PR, or reuse the one already open -- unless a changed file
    is one nothing could read (`land_check.py`), which is said and nothing is pushed.
+   **Version skew** holds instead: a `.devkit.toml` key the project's own vendored
+   `harness_config.py` does not know would redden its contract test until a release, so
+   the PR opens with `hold`, `land_check.SKEW_LABEL` and a line naming the keys, and the
+   fix pass releases it once an adopted release knows them (`fix_release`).
 3. **Money.** A change to a path `[delivery] guarded` names (`.devkit.toml`) is labelled
    `automerge`: it merges itself once its gate is green, and this script does not wait.
 4. **Everything else** is labelled `merge-now`, which the merge queue
@@ -35,6 +39,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 MERGER_PATH = HERE / "merge-dependabot-prs.py"
@@ -44,11 +49,16 @@ CHECK_PATH = HERE / "land_check.py"
 # starts in tens of seconds, and merges one PR at a time per repository.
 QUEUE_WAIT = 180.0
 POLL_EVERY = 5.0
+# What git says when another fetch holds the ref this one would move, and how many
+# fetches `fetch` makes before that refusal is the run's.
+REF_LOCKED = "cannot lock ref"
+FETCH_TRIES = 3
 
 # The branch a commit made on the default branch moves to.
 BRANCH_PREFIX = "land/"
 
-# What reads as off to `git_policy`; anything else set skips the commit and push gates.
+# Read by no current `git_policy`, which runs no framework; set for a machine whose hooks
+# were installed from a tag that still ran it at the commit and the push.
 SKIP_ENV = {"DEVKIT_SKIP_PRE_COMMIT_FRAMEWORK": "1"}
 
 LANDED = "landed"
@@ -127,10 +137,25 @@ def branch_name(title: str, now: float) -> str:
     return f"{BRANCH_PREFIX}{words or 'change'}-{time.strftime('%m%d-%H%M%S', time.localtime(now))}"
 
 
-def commit(repo: Repo, title: str, body: str, run, now: float) -> str:
-    """Commit every change in the tree; the branch the commit is on."""
+def merged_before(repo: Repo, branch: str, merger, run) -> bool:
+    """Whether a PR from `branch` has already merged. `git_policy` refuses every push to
+    that name for good, and a fresh `claude --worktree` tree can be handed one an earlier
+    PR used (c15b7baa), so the work moves to a new name instead. A question GitHub does
+    not answer reads as no: the push then says what is wrong itself."""
+    owner = repo.slug.split("/", 1)[0]
+    head = quote(f"{owner}:{branch}", safe=":")
+    try:
+        pulls = merger.gh_json(f"repos/{repo.slug}/pulls?state=closed&head={head}", run)
+    except (merger.GhError, ValueError):
+        return False
+    return any(isinstance(pr, dict) and pr.get("merged_at") for pr in pulls or [])
+
+
+def commit(repo: Repo, title: str, body: str, run, now: float, retired=None) -> str:
+    """Commit every change in the tree; the branch the commit is on. `retired(branch)`
+    says the current branch's name may not take a push (`merged_before`)."""
     branch = git(["branch", "--show-current"], run, repo.root, check=False)
-    if not branch or branch == repo.default:
+    if not branch or branch == repo.default or (retired and retired(branch)):
         branch = branch_name(title, now)
         git(["switch", "-c", branch], run, repo.root)
     git(["add", "-A"], run, repo.root)
@@ -141,8 +166,24 @@ def commit(repo: Repo, title: str, body: str, run, now: float) -> str:
     return branch
 
 
+def fetch(repo: Repo, run, sleep=time.sleep) -> None:
+    """`git fetch origin <default>`, waited out while another fetch holds the ref.
+
+    Every worktree shares the checkout's refs, so a scheduled sync or a second session
+    fetching at the same moment makes git refuse with `REF_LOCKED`, which is gone a
+    moment later (81293b9c). Any other failure is raised at once."""
+    for attempt in range(1, FETCH_TRIES + 1):
+        try:
+            git(["fetch", "--quiet", "origin", repo.default], run, repo.root)
+            return
+        except LandError as failed:
+            if REF_LOCKED not in str(failed) or attempt == FETCH_TRIES:
+                raise
+            sleep(POLL_EVERY)
+
+
 def changed_files(repo: Repo, run) -> list[str]:
-    git(["fetch", "--quiet", "origin", repo.default], run, repo.root)
+    fetch(repo, run)
     # No rename detection, which lists only the new path; `-z`, or git quotes non-ASCII.
     # Either would hide a guarded path from `needs_gate`.
     span = f"origin/{repo.default}...HEAD"
@@ -150,16 +191,46 @@ def changed_files(repo: Repo, run) -> list[str]:
     return [path for path in listed.split("\0") if path]
 
 
-def refuse_unreadable(repo: Repo, files: list[str], run) -> None:
+def refuse_unreadable(repo: Repo, files: list[str], run, check=None) -> None:
     """Raise `LandError` naming what `land_check` finds: a file nothing could read once
     it landed. The commit stays; the session fixes the file and runs this again."""
 
     def on_base(path: str) -> str | None:
         return git(["show", f"origin/{repo.default}:{path}"], run, repo.root, check=False) or None
 
-    found = load_beside("land_check", CHECK_PATH).problems(repo.root, files, on_base)
+    check = check or load_beside("land_check", CHECK_PATH)
+    found = check.problems(repo.root, files, on_base)
     if found:
         raise LandError("fix these and run this again, nothing was pushed:\n" + "\n".join(found))
+
+
+def skew_keys(repo: Repo, files: list[str], merger, run, check) -> list[str]:
+    """The `.devkit.toml` keys this change adds that the project's pinned devkit does not
+    know (`land_check.skew`). Only a change to `.devkit.toml` can add one; any error is
+    none, so this never stands in a change's way."""
+    if ".devkit.toml" not in files:
+        return []
+    try:
+        return check.skew(repo.root, settings_at(repo, f"origin/{repo.default}", merger, run))
+    # Fail-open by contract, like `land_check.skew` itself: reading the base's copy is the
+    # one part that can still raise, as a git that cannot run or a failed `git` call.
+    except (OSError, subprocess.SubprocessError, LandError):
+        return []
+
+
+def hold_for_skew(repo: Repo, pr: dict, keys: list[str], merger, run, check):
+    """Hold `pr` (as `gh_json` read it, with its `number`) until a release knows `keys`:
+    the `hold` label, which the queue honours, `land_check.SKEW_LABEL`, which the fix pass
+    releases by, and the skew line in the body, which names what it waits for. Applied
+    before the routing label, so the queue's run for that label already sees the hold."""
+    number = int(pr["number"])
+    body = str(pr.get("body") or "")
+    if not check.named_keys(body):
+        path = f"repos/{repo.slug}/pulls/{number}"
+        merged_body = check.with_skew_line(body, keys)
+        merger.gh(["api", "--method", "PATCH", path, "-f", f"body={merged_body}"], run)
+    label(repo, number, merger.HOLD_LABEL, merger, run)
+    label(repo, number, check.SKEW_LABEL, merger, run)
 
 
 def open_pr(repo: Repo, branch: str, title: str, body: str, merger, run) -> int:
@@ -230,9 +301,15 @@ def main_checkout(repo: Repo, run) -> Path:
 
 
 def sync_checkout(repo: Repo, run) -> str:
-    """Fast-forward the main checkout to the merge; a sentence saying what happened."""
+    """Fast-forward the main checkout to the merge; a sentence saying what happened.
+
+    Never raises on the fetch: the PR has merged by now, and a failure here reported as
+    the run's failure hid the merge and sent a retry into a retired branch (81293b9c)."""
     target = main_checkout(repo, run)
-    git(["fetch", "--quiet", "origin", repo.default], run, repo.root)
+    try:
+        fetch(repo, run)
+    except LandError as failed:
+        return f"{target} left for the scheduled sync: {failed}"
     on = git(["branch", "--show-current"], run, target, check=False)
     if on != repo.default:
         return f"{target} is on {on or 'a detached HEAD'}, not {repo.default}: left as it is"
@@ -271,23 +348,43 @@ def needs_gate(repo: Repo, files: list[str], merger, run) -> str:
     return f"touches {', '.join(money)}" if money else ""
 
 
-def land(args, run=utf8_run, sleep=time.sleep, clock=time.monotonic, merger=None) -> str:
+def land(
+    args, run=utf8_run, sleep=time.sleep, clock=time.monotonic, merger=None, check=None
+) -> str:
     """Every step; the outcome: `LANDED`, `GATED`, `CONFLICT`, `QUEUED` or `HELD`."""
     merger = merger or load_merger()
     repo = read_repo(Path(args.cwd), run)
-    branch = commit(repo, args.title, args.body, run, time.time())
+
+    def retired(name: str) -> bool:
+        return merged_before(repo, name, merger, run)
+
+    branch = commit(repo, args.title, args.body, run, time.time(), retired)
     files = changed_files(repo, run)
     if not files:
         raise LandError(f"nothing differs from origin/{repo.default}: there is nothing to land")
-    refuse_unreadable(repo, files, run)
+    check = check or load_beside("land_check", CHECK_PATH)
+    refuse_unreadable(repo, files, run, check)
+    skew = skew_keys(repo, files, merger, run, check)
+    body = check.with_skew_line(args.body, skew) if skew else args.body
     git(["push", "--quiet", "-u", "origin", f"HEAD:refs/heads/{branch}"], run, repo.root)
-    number = open_pr(repo, branch, args.title, args.body, merger, run)
+    number = open_pr(repo, branch, args.title, body, merger, run)
     # A reused PR may already be held, whatever this run was told.
     pr = merger.gh_json(f"repos/{repo.slug}/pulls/{number}", run) or {}
     if merger.held({"body": args.body, "labels": []}) or merger.held(pr) or pr.get("draft"):
         print(f"#{number} is held or a draft: it waits for the person.")
         return HELD
     gate_for = needs_gate(repo, files, merger, run)
+    if skew:
+        # Merged now, it reddens the project's vendored contract test until a release
+        # carrying the keys is adopted; held, the fix pass releases it at that adoption.
+        hold_for_skew(repo, {**pr, "number": number}, skew, merger, run, check)
+        routing = merger.AUTOMERGE_LABEL if gate_for else merger.MERGE_NOW_LABEL
+        label(repo, number, routing, merger, run)
+        print(
+            f"#{number} uses {', '.join(skew)}, which this project's devkit does not know: "
+            "held, it waits for the devkit release that adds them."
+        )
+        return HELD
     if gate_for:
         label(repo, number, merger.AUTOMERGE_LABEL, merger, run)
         print(f"#{number} {gate_for}: it merges itself once its gate is green.")
