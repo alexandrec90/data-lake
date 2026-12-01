@@ -249,7 +249,7 @@ def stable_root() -> str:
     -- it is the normal way this repo is worked on now.
 
     So a box resolves to its sibling `<workspace>/devkit` instead of to itself. Same
-    reasoning, and the same `.worktrees` test, as `worktree.DEFAULT_WORKSPACE`.
+    reasoning, and the same `.worktrees` test, as devkit's `projects_root.projects_root`.
     """
     here = Path(__file__).resolve().parent.parent
     if here.parent.name == BOXES_DIR_NAME:
