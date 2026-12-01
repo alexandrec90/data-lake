@@ -65,6 +65,10 @@ notice arrives only between its calls**: left with only the wait, it runs the jo
 foreground, then one `until` loop on the file named when Claude Code moves that call out
 at 180 s or it backgrounded it, ending `|| [ $SECONDS -gt 900 ]`; never `sleep`.
 
+If Claude Code stops a background task "because the system is running low on memory",
+the backgrounded wait is the call it will stop again: one bounded foreground wait is
+what is left, and it is not a poll.
+
 Diagnosing a failure and asking once are not polling; the waste begins at the *second*
 identical poll.
 
