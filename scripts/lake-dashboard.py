@@ -191,12 +191,38 @@ def discover(root: Path, lake_root: Path = REPO_ROOT) -> Sources:
 
 def safe_url(url: str) -> str:
     """The URL with its password masked; the whole URL masked if it does not parse."""
-    try:
-        from sqlalchemy.engine import make_url
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import ArgumentError
 
+    try:
         return make_url(url).render_as_string(hide_password=True)
-    except Exception:  # any parse failure: the raw URL may hold a password
-        return "(unparseable DATABASE_URL)"
+    except (ArgumentError, ValueError):  # no scheme, a bad port or host: the raw URL may
+        return "(unparseable DATABASE_URL)"  # hold a password, so none of it is shown
+
+
+def _database_errors() -> tuple[type[BaseException], ...]:
+    """What reaching a database can raise that the page shows rather than crashes on: the
+    database down or refusing (`SQLAlchemyError` wraps the driver's errors, `OSError` the
+    socket's), and the driver not installed (`ImportError`). Anything else is a bug here."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    return (SQLAlchemyError, OSError, ImportError)
+
+
+def _archive_errors() -> tuple[type[BaseException], ...]:
+    """What reading an archive can raise that the page shows rather than crashes on.
+
+    `RuntimeError` is the store's own (no backend, the extra missing, a pool with no
+    writable volume), `ValueError` a bad setting or `ManifestError`, `OSError` a local
+    tree. botocore's two roots are the pool unreachable or refusing; imported lazily, as
+    `data_lake.archive.store` does, because botocore comes with the `archive` extra.
+    """
+    errors: tuple[type[BaseException], ...] = (RuntimeError, ValueError, OSError, ImportError)
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError
+    except ImportError:  # without the extra no real S3 client exists to raise them
+        return errors
+    return (*errors, BotoCoreError, ClientError)
 
 
 # --- reading a database ----------------------------------------------------------------
@@ -444,7 +470,7 @@ def render_database(db: Database, engine_for: Callable[[str], Any]) -> str:
     crumbs = [(db.name, link("db", db.name))]
     try:
         tables = list_tables(engine_for(db.url))
-    except Exception as exc:  # a database that is down is a page, not a crash
+    except _database_errors() as exc:  # a database that is down is a page, not a crash
         return page(
             db.name, f'<p class="muted">{e(safe_url(db.url))}</p>{error_block(exc)}', crumbs
         )
@@ -467,9 +493,7 @@ def render_table(
     crumbs = [(db.name, link("db", db.name)), (name, link("db", db.name, schema, name))]
     try:
         columns, rows = preview_table(engine_for(db.url), schema, name, limit)
-    except KeyError:
-        raise
-    except Exception as exc:  # shown on the page
+    except _database_errors() as exc:  # shown on the page; a KeyError is route's 404
         return page(name, error_block(exc), crumbs)
     body = f'<p class="muted">first {len(rows)} rows of {e(schema)}.{e(name)}</p>' + grid(
         columns, rows
@@ -481,7 +505,7 @@ def render_archive(archive: Archive, store_for: Callable[[EnvArchive], Any]) -> 
     crumbs = [(archive.name, link("archive", archive.name))]
     try:
         datasets = list_datasets(store_for(archive.settings))
-    except Exception as exc:  # an unreachable pool is a page, not a crash
+    except _archive_errors() as exc:  # an unreachable pool is a page, not a crash
         body = f'<p class="muted">{e(archive.settings.location)}</p>{error_block(exc)}'
         return page(f"archive \N{MIDDLE DOT} {archive.name}", body, crumbs)
     rows = "".join(
@@ -509,9 +533,7 @@ def render_dataset(
     ]
     try:
         manifest, key, columns, rows = preview_dataset(store_for(archive.settings), dataset, limit)
-    except KeyError:
-        raise
-    except Exception as exc:  # shown on the page
+    except _archive_errors() as exc:  # shown on the page; a KeyError is route's 404
         return page(dataset, error_block(exc), crumbs)
     schema = grid(["column", "type"], sorted(manifest.schema.items()))
     shown = (
