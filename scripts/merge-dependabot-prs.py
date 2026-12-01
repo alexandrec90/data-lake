@@ -122,6 +122,23 @@ GATE_WORKFLOW = "PR Gate"
 # whose gate has a conditional job.
 PASSING_CONCLUSIONS = ("success", "skipped", "neutral")
 
+# The jobs of `dependabot-automerge.yml`, which report as check runs on the same head as
+# the gate but judge nothing about the code. Reading them as evidence wedged every
+# Dependabot PR: opening one raises several `pull_request` events at once, the drain's
+# `merge-queue` group cancels the queued extras, and each later sweep then refused the
+# PR on "Drain the merge queue (cancelled)" -- its own sibling -- forever. A drain started
+# by a PR event also sees itself `in_progress` on that head. `test_merge_dependabot_prs`
+# holds this set to the workflow's job names.
+OWN_JOBS = frozenset(
+    {
+        "Label for automerge",
+        "Merge if PR Gate passed",
+        "Drain the merge queue",
+        "Tidy, then gate what landed",
+        "Advance green",
+    }
+)
+
 # How many open PRs to scan. A repo with more open PRs than this simply reconciles the
 # first page and picks the rest up on the next pass -- the sweep is idempotent, so a
 # partial pass costs a delay and never a wrong decision.
@@ -202,10 +219,14 @@ def blocking_checks(repo: str, sha: str, run) -> list[str]:
     scan -- and a green `PR Gate` says nothing about it. The event-driven job merges on
     the gate alone, which is right for it: it fires *because* the gate completed and has
     no other moment to wait for. A scheduled pass has no such excuse.
+
+    This workflow's own jobs (`OWN_JOBS`) are not evidence either way and are passed over.
     """
     payload = gh_json(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", run) or {}
     blocking = []
     for check in payload.get("check_runs") or []:
+        if check.get("name") in OWN_JOBS:
+            continue
         if check.get("status") != "completed":
             blocking.append(f"{check.get('name')} (still {check.get('status')})")
         elif check.get("conclusion") not in PASSING_CONCLUSIONS:
