@@ -223,9 +223,7 @@ def open_engine(url: str) -> Any:
     if make_url(url).get_backend_name() == "postgresql":
         connect_args = {
             "connect_timeout": CONNECT_SECONDS,
-            "options": (
-                f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_MS}"
-            ),
+            "options": (f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_MS}"),
         }
     return create_engine(url, poolclass=NullPool, connect_args=connect_args)
 
@@ -384,7 +382,7 @@ def cell(value: Any) -> str:
 
 def page(title: str, body: str, crumbs: Sequence[tuple[str, str]] = ()) -> str:
     trail = " / ".join(
-        ['<a href="/">lake</a>'] +[f'<a href="{e(href)}">{e(text)}</a>' for text, href in crumbs]
+        ['<a href="/">lake</a>'] + [f'<a href="{e(href)}">{e(text)}</a>' for text, href in crumbs]
     )
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
@@ -447,7 +445,9 @@ def render_database(db: Database, engine_for: Callable[[str], Any]) -> str:
     try:
         tables = list_tables(engine_for(db.url))
     except Exception as exc:  # a database that is down is a page, not a crash
-        return page(db.name, f'<p class="muted">{e(safe_url(db.url))}</p>{error_block(exc)}', crumbs)
+        return page(
+            db.name, f'<p class="muted">{e(safe_url(db.url))}</p>{error_block(exc)}', crumbs
+        )
     rows = "".join(
         f'<tr><td><a href="{e(link("db", db.name, t.schema, t.name))}">{e(t.label)}</a></td>'
         f'<td class="num">{count(t.rows)}</td></tr>'

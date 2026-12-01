@@ -96,7 +96,9 @@ def test_discover_finds_each_database_and_archive_once(tmp_path):
     shared = "ARCHIVE_BACKEND=s3\nARCHIVE_S3_BUCKET=data-lake\nARCHIVE_S3_ENDPOINT_URL=http://pool:8333\n"
     write_env(tmp_path, "a_app", f"DATABASE_URL=postgresql://u:p@h/a\n{shared}")
     write_env(tmp_path, "b_app", f"DATABASE_URL=postgresql://u:p@h/a\n{shared}")  # same DB
-    write_env(tmp_path, "c_app", "DATABASE_URL=postgresql://u:p@h/c\nARCHIVE_S3_SECRET_ACCESS_KEY=x\n")
+    write_env(
+        tmp_path, "c_app", "DATABASE_URL=postgresql://u:p@h/c\nARCHIVE_S3_SECRET_ACCESS_KEY=x\n"
+    )
     (tmp_path / "no_env").mkdir()
     lake = tmp_path / "data-lake"
     (lake / "data" / "archive").mkdir(parents=True)
@@ -262,7 +264,9 @@ def test_the_index_links_every_source_without_a_password(tmp_path):
     sources = dash.Sources(
         databases=[dash.Database("ibkr_trader", "postgresql://trader:hunter2@h:5433/db")],
         archives=[
-            dash.Archive("data-lake", dash.EnvArchive(archive_backend="local", archive_local_dir="/a"))
+            dash.Archive(
+                "data-lake", dash.EnvArchive(archive_backend="local", archive_local_dir="/a")
+            )
         ],
     )
     status, body = dash.route("/", sources)
@@ -279,7 +283,13 @@ def test_the_index_says_when_nothing_is_configured():
 
 @pytest.mark.parametrize(
     ("query", "want"),
-    [({}, 50), ({"limit": ["5"]}, 5), ({"limit": ["0"]}, 1), ({"limit": ["9999"]}, 500), ({"limit": ["x"]}, 50)],
+    [
+        ({}, 50),
+        ({"limit": ["5"]}, 5),
+        ({"limit": ["0"]}, 1),
+        ({"limit": ["9999"]}, 500),
+        ({"limit": ["x"]}, 50),
+    ],
 )
 def test_the_row_limit_is_clamped(query, want):
     assert dash.parse_limit(query) == want
