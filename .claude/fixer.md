@@ -65,8 +65,14 @@ notice arrives only between its calls**: left with only the wait, it runs the jo
 foreground, then one `until` loop on the file named when Claude Code moves that call out
 at 180 s or it backgrounded it, ending `|| [ $SECONDS -gt 900 ]`; never `sleep`.
 
+If Claude Code stops a background task "because the system is running low on memory",
+the backgrounded wait is the call it will stop again: one bounded foreground wait is
+what is left, and it is not a poll.
+
 Diagnosing a failure and asking once are not polling; the waste begins at the *second*
-identical poll.
+identical poll. To read a run's failed jobs by hand, use
+`python "$DEVKIT_DIR/scripts/gate_evidence.py" log <run-id> --repo-dir .`: `gh run view
+--log-failed` refuses a run while any job in it is still going.
 
 **"No checks reported" has causes needing opposite responses.** Ask once, after a push —
 `gh pr view <N> --json mergeStateStatus,statusCheckRollup` — and read the answer against

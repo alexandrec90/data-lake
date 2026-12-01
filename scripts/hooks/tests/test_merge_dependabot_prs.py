@@ -232,6 +232,44 @@ def test_a_skipped_or_neutral_check_is_not_an_objection():
     assert len(run.merges()) == 1
 
 
+def own_check(name: str, status: str = "completed", conclusion: str | None = None) -> dict:
+    return {"name": name, "status": status, "conclusion": conclusion}
+
+
+def test_a_cancelled_sibling_drain_does_not_strand_a_green_pr():
+    """**The regression test.** radio #16 sat green for days: three PR events queued three
+    drains, the `merge-queue` group cancelled one, and every hourly sweep since logged
+    "checks not all green: Drain the merge queue (cancelled)" and merged nothing."""
+    checks = [
+        {"name": "Tests", "status": "completed", "conclusion": "success"},
+        own_check("Drain the merge queue", conclusion="cancelled"),
+        own_check("Drain the merge queue", conclusion="success"),
+        own_check("Merge if PR Gate passed", conclusion="skipped"),
+    ]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert len(run.merges()) == 1, run.calls
+
+
+def test_the_drain_running_now_does_not_block_itself():
+    """A drain started by a PR event finds its own job `in_progress` on that head."""
+    checks = [
+        {"name": "Tests", "status": "completed", "conclusion": "success"},
+        own_check("Drain the merge queue", status="in_progress"),
+    ]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert len(run.merges()) == 1, run.calls
+
+
+def test_a_cancelled_check_of_another_workflow_still_blocks():
+    """Only this workflow's own jobs are passed over; anyone else's cancel is unknown."""
+    checks = [{"name": "Tests", "status": "completed", "conclusion": "cancelled"}]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert not run.merges()
+
+
 def test_a_conflicted_pr_is_left_alone():
     run = FakeRun(world(prs=[pr(mergeable=False, mergeable_state="dirty")]))
     assert merger.main(env(), run) == 0
@@ -485,6 +523,21 @@ def test_checks_read_specifically_is_granted():
     """The one that was missing, pinned by name so a future tidy of the block cannot drop
     it back out without saying so."""
     assert granted_permissions().get("checks") == "read"
+
+
+def workflow_job_names() -> set[str]:
+    """Every job's `name:` in the auto-merge workflow: the job-level key, four spaces in."""
+    return set(
+        re.findall(
+            r"^    name: (.+)$", AUTOMERGE_WORKFLOW.read_text(encoding="utf-8"), re.MULTILINE
+        )
+    )
+
+
+def test_own_jobs_names_exactly_the_workflows_jobs():
+    """A job renamed or added in the workflow without `OWN_JOBS` following would read as
+    a blocking check again, and strand every PR it reports a cancel on."""
+    assert workflow_job_names() == set(merger.OWN_JOBS)
 
 
 def test_the_sweep_reads_check_runs_at_all():

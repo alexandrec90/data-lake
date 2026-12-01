@@ -62,6 +62,51 @@ def _harness_switch_off_the_machine(monkeypatch):
 # same way they do at runtime, where the script's own dir is sys.path[0].
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+# This module as the tree's tests import it, `from conftest import load_module`. pytest's
+# default import mode loads every rootless `conftest.py` as the one module `conftest`, so
+# whichever loaded last is what each test module's bare import binds: one pytest handed
+# a project's `tests/` and this tree failed "cannot import name 'REPO_ROOT' from
+# 'conftest' (...tests\conftest.py)" (social-scraper, 07bbffff). The two hooks below
+# pin each tree's modules to their own.
+_THIS = sys.modules[__name__]
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report(collector):
+    """Bind `conftest` to this module while a test module of this tree is imported.
+
+    pytest imports a test module inside its collection report, and dispatches this hook
+    only for paths under this directory, so the other tree's modules never see it.
+    """
+    if not isinstance(collector, pytest.Module):
+        return (yield)
+    previous = sys.modules.get("conftest")
+    sys.modules["conftest"] = _THIS
+    try:
+        return (yield)
+    finally:
+        if previous is None:
+            sys.modules.pop("conftest", None)
+        else:
+            sys.modules["conftest"] = previous
+
+
+def pytest_sessionstart(session):
+    """Hand `conftest` back to the conftest loaded before this one, when this one won.
+
+    The wrapper above covers this tree; this covers the project's: loaded last, this
+    module would be what `tests/`'s `from conftest import ...` found.
+    """
+    if sys.modules.get("conftest") is not _THIS:
+        return
+    others = [
+        plugin
+        for _name, plugin in session.config.pluginmanager.list_name_plugin()
+        if plugin is not _THIS and Path(getattr(plugin, "__file__", "") or "").name == "conftest.py"
+    ]
+    if others:
+        sys.modules["conftest"] = others[-1]
+
 
 def load_module(relpath: str):
     """Load a hook script (path relative to repo root) as a module object."""
