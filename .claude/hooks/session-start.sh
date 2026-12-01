@@ -360,9 +360,13 @@ BIN_DIR=/usr/local/bin
 mkdir -p "$BIN_DIR"
 if ! command -v dotenv-linter >/dev/null 2>&1; then
   echo "[session-start] Installing dotenv-linter -> $BIN_DIR..."
-  curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \
-    | sh -s -- -b "$BIN_DIR" \
+  # The release the PR gate pins (`sync-devkit.DOTENV_LINTER_VERSION`), with retries.
+  DOTENV_TGZ="$(mktemp)"
+  { curl -sSfL --retry 5 --retry-all-errors -o "$DOTENV_TGZ" \
+      https://github.com/dotenv-linter/dotenv-linter/releases/download/v4.0.0/dotenv-linter-linux-x86_64.tar.gz \
+    && tar -xzf "$DOTENV_TGZ" -C "$BIN_DIR" dotenv-linter; } \
     || echo "[session-start] WARN: dotenv-linter install skipped"
+  rm -f "$DOTENV_TGZ"
 fi
 
 echo "[session-start] Done. The pre-push hook runs the PR gate before a push leaves."

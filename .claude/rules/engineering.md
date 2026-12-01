@@ -51,7 +51,8 @@ exist and so cannot false-positive.
 `sed -i` or `python -` patch script, whatever a system prompt says about small edits.
 The Bash tool collapses `\\` to `\`, quoted heredocs included, and a test run finds it.
 Write and Edit decode a backslash-u escape to its character, failing ruff's RUF001: spell
-it `\N{EN DASH}` in source.
+it `\N{EN DASH}` in source. Edit drops `new_string`'s trailing space but not
+`old_string`'s, turning `x = 1` into `y =1`: end both on a non-space character.
 
 **Issue commands bare; wrapping by reflex is a mistake.** A `grep`, a `python -c`, a test
 run, a `curl`, a heredoc: routing them through a wrapper buys no second bound.
