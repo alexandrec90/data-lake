@@ -243,9 +243,17 @@ DEFAULT_FRONTEND_SRC: str = _lists.DEFAULT_FRONTEND_SRC
 # `getattr`, because the list a consumer's first pull loads may predate the gate; the
 # spelling is the gate's `.devkit.toml` table either way.
 DESKTOP_GATE: str = getattr(_lists, "DESKTOP_GATE", "desktop")
+NOTIFY_GATE: str = getattr(_lists, "NOTIFY_GATE", "notify")
+NOTIFY_TESTS_GATE: str = getattr(_lists, "NOTIFY_TESTS_GATE", "notify-tests")
 GATED_MANIFEST: dict[str, tuple[str, ...]] = _lists.GATED_MANIFEST
 # Where devkit keeps each gate's files. A gate missing here is named from the repo root.
-DEFAULT_GATE_PREFIX: dict[str, str] = {FRONTEND_GATE: DEFAULT_FRONTEND_SRC, DESKTOP_GATE: ""}
+# The sender's is devkit's own `[paths] app`.
+DEFAULT_GATE_PREFIX: dict[str, str] = {
+    FRONTEND_GATE: DEFAULT_FRONTEND_SRC,
+    DESKTOP_GATE: "",
+    NOTIFY_GATE: "scripts/",
+    NOTIFY_TESTS_GATE: "",
+}
 
 
 def _consumer_config(root: Path) -> Any | None:
@@ -283,6 +291,15 @@ def desktop_on(root: Path) -> bool:
     return bool(getattr(desktop, "enabled", False))
 
 
+def notify_app(root: Path) -> str:
+    """The consumer's `[paths] app` as a prefix when its `[notify]` tier is on; "" when it
+    is off, a typo, or the helper reading it predates the tier or is not there yet."""
+    config = _consumer_config(root)
+    if config is None or not getattr(getattr(config, "notify", None), "enabled", False):
+        return ""
+    return str(config.app_dir).replace("\\", "/").rstrip("/") + "/"
+
+
 def gate_prefixes(root: Path) -> dict[str, str]:
     """`{gate: prefix}` for every gate the consumer at `root` turns on, at its layout."""
     prefixes: dict[str, str] = {}
@@ -290,6 +307,9 @@ def gate_prefixes(root: Path) -> dict[str, str]:
         prefixes[FRONTEND_GATE] = src
     if desktop_on(root):
         prefixes[DESKTOP_GATE] = DEFAULT_GATE_PREFIX[DESKTOP_GATE]
+    if app := notify_app(root):
+        prefixes[NOTIFY_GATE] = app
+        prefixes[NOTIFY_TESTS_GATE] = DEFAULT_GATE_PREFIX[NOTIFY_TESTS_GATE]
     return prefixes
 
 
@@ -320,11 +340,17 @@ def source_map(root: Path) -> dict[str, str]:
 
     Keyed on the whole path rather than assembled by prefix arithmetic, so a `src` that
     normalises oddly cannot produce a half-formed key that matches nothing.
+
+    Every gate is translated the same way: the notify gate's sender lands in the
+    consumer's `[paths] app` package and lives in devkit's `scripts/`, so it always has
+    an entry here unless the two prefixes happen to agree.
     """
-    src = frontend_src(root)
-    if not src or src == DEFAULT_FRONTEND_SRC:
-        return {}
-    return {src + name: DEFAULT_FRONTEND_SRC + name for name in GATED_MANIFEST[FRONTEND_GATE]}
+    return {
+        prefix + name: DEFAULT_GATE_PREFIX.get(gate, "") + name
+        for gate, prefix in gate_prefixes(root).items()
+        if prefix != DEFAULT_GATE_PREFIX.get(gate, "")
+        for name in GATED_MANIFEST.get(gate, ())
+    }
 
 
 def gated_source_paths() -> tuple[str, ...]:

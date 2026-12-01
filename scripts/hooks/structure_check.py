@@ -280,12 +280,16 @@ def _gate_prefixes(
     cfg: harness_config.Config, gated: dict[object, object]
 ) -> list[tuple[str, tuple[object, ...]]]:
     """`(prefix, names)` for each gate `cfg` turns on, as `sync-devkit.gate_prefixes`
-    resolves them: the frontend's at its `src`, the desktop's from the repo root."""
+    resolves them: the frontend's at its `src`, the desktop's from the repo root, the
+    notify sender in the app package and its test from the root."""
     on: list[tuple[str, object]] = []
     if cfg.frontend.enabled:
         on.append((str(cfg.frontend.src).replace("\\", "/").rstrip("/") + "/", "frontend"))
     if cfg.desktop.enabled:
         on.append(("", "desktop"))
+    if cfg.notify.enabled:
+        on.append((str(cfg.app_dir).replace("\\", "/").rstrip("/") + "/", "notify"))
+        on.append(("", "notify-tests"))
     return [
         (prefix, tuple(names))
         for prefix, gate in on

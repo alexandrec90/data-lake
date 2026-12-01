@@ -270,6 +270,68 @@ def test_a_cancelled_check_of_another_workflow_still_blocks():
     assert not run.merges()
 
 
+def test_a_superseded_cancelled_gate_run_does_not_strand_a_green_pr():
+    """**The regression test.** photolab #37-40: Dependabot's events started `PR Gate`
+    twice, the first run was cancelled, the second passed, and every sweep for a day
+    logged "checks not all green: Lint (cancelled), Tests (cancelled)"."""
+    checks = [
+        {
+            "id": 2,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-11-30T17:49:25Z",
+        },
+        {
+            "id": 1,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "cancelled",
+            "started_at": "2026-11-30T17:49:15Z",
+        },
+    ]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert len(run.merges()) == 1, run.calls
+
+
+def test_a_newer_failed_run_still_blocks_over_an_older_pass():
+    """The newest run decides in both directions: a re-run that failed is a failure."""
+    checks = [
+        {
+            "id": 1,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "success",
+            "started_at": "2026-11-30T17:49:15Z",
+        },
+        {
+            "id": 2,
+            "name": "Tests",
+            "status": "completed",
+            "conclusion": "failure",
+            "started_at": "2026-11-30T17:49:25Z",
+        },
+    ]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert not run.merges()
+
+
+def test_newest_per_name_keeps_one_run_per_check():
+    checks = [
+        {"id": 3, "name": "Lint", "started_at": "2026-11-30T17:49:20Z"},
+        {"id": 5, "name": "Tests", "started_at": "2026-11-30T17:49:30Z"},
+        {"id": 4, "name": "Tests", "started_at": "2026-11-30T17:49:30Z"},
+        {"name": "E2E"},
+        {"name": "E2E", "conclusion": "success"},
+    ]
+    kept = {c["name"]: c for c in merger.newest_per_name(checks)}
+    assert set(kept) == {"Lint", "Tests", "E2E"}
+    assert kept["Tests"]["id"] == 5
+    assert kept["E2E"].get("conclusion") == "success"
+
+
 def test_a_conflicted_pr_is_left_alone():
     run = FakeRun(world(prs=[pr(mergeable=False, mergeable_state="dirty")]))
     assert merger.main(env(), run) == 0

@@ -162,6 +162,7 @@ DATACLASS_TABLES = {
     "db": "DbConfig",
     "frontend": "FrontendConfig",
     "desktop": "DesktopConfig",
+    "notify": "NotifyConfig",
     "python": "PythonConfig",
     "bash": "BashConfig",
     "docker": "DockerConfig",

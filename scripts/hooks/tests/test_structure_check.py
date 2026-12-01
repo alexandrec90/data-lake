@@ -222,6 +222,29 @@ def test_vendored_paths_include_the_desktop_gate_from_the_repo_root(tmp_path):
     assert sc.vendored_paths(tmp_path) == {"a.py"}
 
 
+NOTIFY_SCRIPT = (
+    'MANIFEST: tuple[str, ...] = (\n    "a.py",\n)\n'
+    "GATED_MANIFEST: dict[str, tuple[str, ...]] = {\n"
+    '    "notify": ("devkit_notify.py",),\n'
+    '    "notify-tests": ("scripts/hooks/tests/test_devkit_notify.py",),\n}\n'
+)
+
+
+def test_vendored_paths_put_the_notify_sender_in_the_app_package(tmp_path):
+    """The sender lands under `[paths] app` and its test from the root; both are devkit's
+    debt there, and neither is where the tier is off."""
+    write(tmp_path, "DEVKIT_VERSION", "abc\n")
+    write(tmp_path, "scripts/sync-devkit.py", NOTIFY_SCRIPT)
+    write(tmp_path, ".devkit.toml", '[paths]\napp = "src/pkg"\n[notify]\nenabled = true\n')
+    assert sc.vendored_paths(tmp_path) == {
+        "a.py",
+        "src/pkg/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    }
+    write(tmp_path, ".devkit.toml", '[paths]\napp = "src/pkg"\n')
+    assert sc.vendored_paths(tmp_path) == {"a.py"}
+
+
 def test_a_gated_literal_that_will_not_evaluate_costs_only_the_gated_half(tmp_path):
     """`ast.literal_eval` refuses a `Name` key. The unconditional manifest must still
     be read -- losing the whole exemption over the gated half would redden a consumer

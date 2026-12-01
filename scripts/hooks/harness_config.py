@@ -90,6 +90,17 @@ class DesktopConfig:
     runtime: str = "win-x64"
 
 
+@dataclass(frozen=True)
+class NotifyConfig:
+    """The notify tier: the project alerts its owner through devkit's one sender.
+
+    `enabled=True` vendors `devkit_notify.py` into the `[paths] app` package and its
+    test into `scripts/hooks/tests/`; off, the project holds neither.
+    """
+
+    enabled: bool = False
+
+
 # Floor for `invoke-capped.py --max-bytes`, enforced there and quoted by
 # `enforce-capped-bash.py`'s block message. Below this a cap costs more than it saves:
 # the truncation marker alone is ~30 bytes, and a window too small to hold one error
@@ -319,6 +330,7 @@ class Config:
     db: DbConfig = field(default_factory=DbConfig)
     frontend: FrontendConfig = field(default_factory=FrontendConfig)
     desktop: DesktopConfig = field(default_factory=DesktopConfig)
+    notify: NotifyConfig = field(default_factory=NotifyConfig)
     python: PythonConfig = field(default_factory=PythonConfig)
     bash: BashConfig = field(default_factory=BashConfig)
     docker: DockerConfig = field(default_factory=DockerConfig)
@@ -387,6 +399,12 @@ def _desktop_from(raw: dict[str, Any], default: DesktopConfig) -> DesktopConfig:
         pack_title=str(raw.get("pack_title", default.pack_title)),
         runtime=str(raw.get("runtime", default.runtime)),
     )
+
+
+def _notify_from(raw: dict[str, Any], default: NotifyConfig) -> NotifyConfig:
+    # `is True`, as `[desktop] enabled` reads it: this key vendors code into the app
+    # package, so a typo ("yes") must read as the default, not as truthy.
+    return replace(default, enabled=raw.get("enabled", default.enabled) is True)
 
 
 def _python_from(raw: dict[str, Any], default: PythonConfig) -> PythonConfig:
@@ -539,6 +557,7 @@ def from_dict(data: dict[str, Any]) -> Config:
     db_raw = data.get("db", {}) if isinstance(data.get("db"), dict) else {}
     fe_raw = data.get("frontend", {}) if isinstance(data.get("frontend"), dict) else {}
     desk_raw = data.get("desktop", {}) if isinstance(data.get("desktop"), dict) else {}
+    notify_raw = data.get("notify", {}) if isinstance(data.get("notify"), dict) else {}
     py_raw = data.get("python", {}) if isinstance(data.get("python"), dict) else {}
     bash_raw = data.get("bash", {}) if isinstance(data.get("bash"), dict) else {}
     docker_raw = data.get("docker", {}) if isinstance(data.get("docker"), dict) else {}
@@ -555,6 +574,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         db=_db_from(db_raw, default.db),
         frontend=_frontend_from(fe_raw, default.frontend),
         desktop=_desktop_from(desk_raw, default.desktop),
+        notify=_notify_from(notify_raw, default.notify),
         python=_python_from(py_raw, default.python),
         bash=_bash_from(bash_raw, default.bash),
         docker=_docker_from(docker_raw, default.docker),
