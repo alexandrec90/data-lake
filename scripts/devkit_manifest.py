@@ -35,6 +35,9 @@ from __future__ import annotations
 MANIFEST: tuple[str, ...] = (
     # Test plumbing: the load_module() loader every vendored test imports.
     "scripts/hooks/tests/conftest.py",
+    # ...and its proof that one pytest over a project's `tests/` and this tree still
+    # binds each tree's bare `from conftest import` to its own conftest.
+    "scripts/hooks/tests/test_conftest_isolation.py",
     # Repo-shape contract: the vendored scripts' unvendored dependencies exist, and
     # the manifest that selects them is spelled right. No script of its own -- it
     # asserts against whatever the consuming repo already has.
