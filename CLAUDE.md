@@ -213,6 +213,12 @@ python scripts/e2e.py                  # the local tier, against the real pool
 python scripts/e2e.py --ci             # the CI tier: a one-node pool it starts ($WEED)
 ```
 
+`scripts/lake-dashboard.py` is a read-only browser over every consumer's Postgres (each
+sibling checkout's `DATABASE_URL`) and the archive catalogs. devkit's dashboard gateway
+serves it at <http://127.0.0.1:8791/> (`devkit.dashboards` in devkit's `projects.toml`);
+it needs the `dashboard` extra (the Postgres driver) because the package itself never
+connects. Its docstring is the explanation.
+
 These are the **contract entrypoints** the shared workspace tasks dispatch to through
 devkit's `devkit_project.py`; keep them at these paths accepting these arguments.
 Underneath they are `uv run`, because the caller is usually a VS Code task or a hook
