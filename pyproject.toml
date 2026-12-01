@@ -31,6 +31,12 @@ archive = [
 research = [
     "duckdb>=1.0",
 ]
+# The Postgres driver `scripts/lake-dashboard.py` reads the consumers' databases with. The
+# package itself never connects -- a consumer hands it a session -- so only the dashboard
+# needs one of its own.
+dashboard = [
+    "psycopg[binary]>=3.1",
+]
 
 [dependency-groups]
 dev = [
