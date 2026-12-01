@@ -107,6 +107,26 @@ PLAIN_SCALAR_BREAKERS = (": ", " #")
 # and to every PR in the gated flow.
 PR_GATE_EVENT_TYPES = "types: [opened, synchronize, reopened, labeled]"
 
+# How a PR gate's Lint job installs dotenv-linter. The upstream `install.sh` from `master`
+# fetches `releases/latest` with one bare `curl`, so one transient answer from GitHub's
+# asset host (an HTTP 618, photolab main and skinamp #29 within four minutes, 2026-12-01)
+# reddened two gates, and `master` can change what the gate runs under any project. The
+# pinned release asset, fetched with retries, is the template's step; `pin_dotenv_install`
+# writes it over the old one on `--pull`, since a consumer's gate is never re-rendered.
+# Bump the version here and in `templates/core/.../pr-gate.yml.tmpl` together:
+# `tests/test_gate_parity.py` holds them to the same lines.
+DOTENV_LINTER_VERSION = "4.0.0"
+DOTENV_INSTALL_SCRIPT = (
+    "curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \\",
+    "| sh -s -- -b /usr/local/bin",
+)
+DOTENV_INSTALL = (
+    'curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \\',
+    "  https://github.com/dotenv-linter/dotenv-linter/releases/download/"
+    f"v{DOTENV_LINTER_VERSION}/dotenv-linter-linux-x86_64.tar.gz",
+    'sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter',
+)
+
 # Windows only, and load-bearing whenever this script runs unattended.
 #
 # A process with no console of its own -- `pythonw.exe`, which is how every scheduled
@@ -579,8 +599,29 @@ def _with_inserts(lines: list[str], inserts: dict[int, str]) -> str:
     return "".join(out)
 
 
+def pin_dotenv_install(text: str) -> str:
+    """`text` with each `install.sh` pipe of dotenv-linter replaced by `DOTENV_INSTALL`
+    at the same indent. Idempotent, and a gate that installs it some other way, or not at
+    all, is left as the project wrote it."""
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        following = lines[index + 1].strip() if index + 1 < len(lines) else ""
+        if (line.strip(), following) == DOTENV_INSTALL_SCRIPT:
+            pad = line[: _indent(line)]
+            out += [f"{pad}{new}\n" for new in DOTENV_INSTALL]
+            index += 2
+            continue
+        out.append(line)
+        index += 1
+    return "".join(out)
+
+
 def _wire_gate_runs(root: Path) -> None:
-    """Apply `gate_pr_runs` to the project's PR gate, saying what it did. No gate is fine."""
+    """Apply `gate_pr_runs` and `pin_dotenv_install` to the project's PR gate, saying what
+    each did. No gate is fine."""
     path = root / PR_GATE_FILE
     try:
         text = path.read_text(encoding="utf-8")
@@ -590,8 +631,12 @@ def _wire_gate_runs(root: Path) -> None:
     for note in notes:
         print(f"  {PR_GATE_FILE}: {note}")
     if updated != text:
-        path.write_text(updated, encoding="utf-8", newline="\n")
         print(f"  {PR_GATE_FILE}: runs on a PR only when the PR waits for a gate")
+    pinned = pin_dotenv_install(updated)
+    if pinned != updated:
+        print(f"  {PR_GATE_FILE}: installs dotenv-linter v{DOTENV_LINTER_VERSION}, with retries")
+    if pinned != text:
+        path.write_text(pinned, encoding="utf-8", newline="\n")
 
 
 def _retarget(root: Path, rel: str, tag: str, bump) -> None:
