@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import tomllib
 from pathlib import Path
+from typing import overload
 
 SETTINGS_FILE = ".claude/settings.json"
 
@@ -115,6 +116,12 @@ def strip_hooks(payload: object) -> tuple[object, list[str]]:
     return {key: value for key, value in payload.items() if key != "hooks"}, events
 
 
+# A dict comes back as a dict, which callers that go on to edit it rely on: the `object`
+# signature alone made `install-agent-env.installed` an `arg-type` error under mypy.
+@overload
+def with_agent_env(payload: dict) -> tuple[dict, list[str]]: ...
+@overload
+def with_agent_env(payload: object) -> tuple[object, list[str]]: ...
 def with_agent_env(payload: object) -> tuple[object, list[str]]:
     """`(settings, keys added)`: `payload` with every missing `AGENT_ENV` key filled in.
 

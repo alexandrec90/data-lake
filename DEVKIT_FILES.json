@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.112",
+  "devkit_tag": "v0.11.113",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "fd35a14b7d6ab089d1f2afbd5b367e427d590415592fa2b6ab3306ba5bc2277c",
@@ -83,7 +83,7 @@
     "scripts/log-wrap.py": "21d19ddfa330eb0a05c7051127522f2eda9c1ca18130dc6963a53278ead2eec1",
     "scripts/merge-dependabot-prs.py": "96b4c1e5fe16f9bc46ea6ef321082ebca06b5a31ea10886c2ecffd15a417084b",
     "scripts/project_dependabot.py": "1e9ef22a1ddafd4e00524f8f9d06d72645119a3485ec582f3906c4724f224d11",
-    "scripts/project_settings.py": "d8205d3e71b83e88648c9b7f6f5fdd9266c7168e98bfd78ede4b00935e57e114",
+    "scripts/project_settings.py": "885908e10a813617ba86f22b58fab003fc6250979eb382b07e9d926a8ccb417a",
     "scripts/pytest-plugins/devkit_temproot.py": "e0abf56391913ebbac48607d649857defe4979f838e5fb929491578ee863c2d6",
     "scripts/report-workflow-failure.py": "ff3a73eb4e4a7df12ee7ff0080df4c4286b4b86620ea4a72ff5d47295c84b0ed",
     "scripts/ship.py": "9e83cea1f817115c27e32abb243f3bd120b27a5d78e3c62d114e09f4141db3cf",
