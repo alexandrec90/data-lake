@@ -115,6 +115,7 @@ def _toml_schema() -> dict[str, frozenset[str]]:
         "db": fields(cfg.DbConfig),
         "frontend": fields(cfg.FrontendConfig),
         "desktop": fields(cfg.DesktopConfig),
+        "notify": fields(cfg.NotifyConfig),
         "python": fields(cfg.PythonConfig),
         "bash": fields(cfg.BashConfig),
         "docker": fields(cfg.DockerConfig),

@@ -211,6 +211,26 @@ def gate_passed(repo: str, sha: str, run, branch: str = "") -> bool:
     return False
 
 
+def newest_per_name(checks: list[dict]) -> list[dict]:
+    """The newest check run of each name, by `started_at` then `id`; a tie goes to the later one listed.
+
+    A head keeps every run's check runs. When Dependabot opens a PR, several events start
+    `PR Gate` together, its concurrency group cancels the earlier ones, and the cancelled
+    jobs stay on the head beside the newer run's green ones. Judged as equals, those
+    cancels held photolab #37-40 open for a day with every gate green: "checks not all
+    green: Lint (cancelled), Tests (cancelled), ...". A re-run is the same shape. Only the
+    latest run of a check says anything about the commit.
+    """
+    newest: dict[str, dict] = {}
+    for check in checks:
+        name = check.get("name") or ""
+        key = (check.get("started_at") or "", check.get("id") or 0)
+        held = newest.get(name)
+        if held is None or key >= (held.get("started_at") or "", held.get("id") or 0):
+            newest[name] = check
+    return list(newest.values())
+
+
 def blocking_checks(repo: str, sha: str, run) -> list[str]:
     """Names of check runs on `sha` that are unfinished or failed.
 
@@ -221,10 +241,11 @@ def blocking_checks(repo: str, sha: str, run) -> list[str]:
     no other moment to wait for. A scheduled pass has no such excuse.
 
     This workflow's own jobs (`OWN_JOBS`) are not evidence either way and are passed over.
+    Only the newest run of each check counts (`newest_per_name`).
     """
     payload = gh_json(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", run) or {}
     blocking = []
-    for check in payload.get("check_runs") or []:
+    for check in newest_per_name(payload.get("check_runs") or []):
         if check.get("name") in OWN_JOBS:
             continue
         if check.get("status") != "completed":

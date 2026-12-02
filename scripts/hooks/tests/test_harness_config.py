@@ -394,6 +394,22 @@ def test_a_desktop_table_of_the_wrong_shape_is_ignored():
     assert cfg.from_dict({"desktop": ["enabled"]}).desktop == cfg.DesktopConfig()
 
 
+# --- [notify]: the one sender, vendored into the app package --------------------
+
+
+def test_the_notify_tier_is_off_unless_the_manifest_turns_it_on():
+    """The key vendors code into the app package; a project that never says so gets none."""
+    assert cfg.Config().notify.enabled is False
+    assert cfg.from_dict({}).notify.enabled is False
+    assert cfg.from_dict({"notify": {"enabled": True}}).notify.enabled is True
+
+
+def test_the_notify_tier_turns_on_only_for_the_literal_true():
+    for junk in ("yes", "true", 1, [True], None):
+        assert cfg.from_dict({"notify": {"enabled": junk}}).notify.enabled is False
+    assert cfg.from_dict({"notify": ["enabled"]}).notify == cfg.NotifyConfig()
+
+
 # --- [worktree]: the `.env` values a box must derive for itself -----------------
 
 
