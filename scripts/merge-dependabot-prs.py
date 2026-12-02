@@ -122,6 +122,23 @@ GATE_WORKFLOW = "PR Gate"
 # whose gate has a conditional job.
 PASSING_CONCLUSIONS = ("success", "skipped", "neutral")
 
+# The jobs of `dependabot-automerge.yml`, which report as check runs on the same head as
+# the gate but judge nothing about the code. Reading them as evidence wedged every
+# Dependabot PR: opening one raises several `pull_request` events at once, the drain's
+# `merge-queue` group cancels the queued extras, and each later sweep then refused the
+# PR on "Drain the merge queue (cancelled)" -- its own sibling -- forever. A drain started
+# by a PR event also sees itself `in_progress` on that head. `test_merge_dependabot_prs`
+# holds this set to the workflow's job names.
+OWN_JOBS = frozenset(
+    {
+        "Label for automerge",
+        "Merge if PR Gate passed",
+        "Drain the merge queue",
+        "Tidy, then gate what landed",
+        "Advance green",
+    }
+)
+
 # How many open PRs to scan. A repo with more open PRs than this simply reconciles the
 # first page and picks the rest up on the next pass -- the sweep is idempotent, so a
 # partial pass costs a delay and never a wrong decision.
@@ -194,6 +211,26 @@ def gate_passed(repo: str, sha: str, run, branch: str = "") -> bool:
     return False
 
 
+def newest_per_name(checks: list[dict]) -> list[dict]:
+    """The newest check run of each name, by `started_at` then `id`; a tie goes to the later one listed.
+
+    A head keeps every run's check runs. When Dependabot opens a PR, several events start
+    `PR Gate` together, its concurrency group cancels the earlier ones, and the cancelled
+    jobs stay on the head beside the newer run's green ones. Judged as equals, those
+    cancels held photolab #37-40 open for a day with every gate green: "checks not all
+    green: Lint (cancelled), Tests (cancelled), ...". A re-run is the same shape. Only the
+    latest run of a check says anything about the commit.
+    """
+    newest: dict[str, dict] = {}
+    for check in checks:
+        name = check.get("name") or ""
+        key = (check.get("started_at") or "", check.get("id") or 0)
+        held = newest.get(name)
+        if held is None or key >= (held.get("started_at") or "", held.get("id") or 0):
+            newest[name] = check
+    return list(newest.values())
+
+
 def blocking_checks(repo: str, sha: str, run) -> list[str]:
     """Names of check runs on `sha` that are unfinished or failed.
 
@@ -202,10 +239,15 @@ def blocking_checks(repo: str, sha: str, run) -> list[str]:
     scan -- and a green `PR Gate` says nothing about it. The event-driven job merges on
     the gate alone, which is right for it: it fires *because* the gate completed and has
     no other moment to wait for. A scheduled pass has no such excuse.
+
+    This workflow's own jobs (`OWN_JOBS`) are not evidence either way and are passed over.
+    Only the newest run of each check counts (`newest_per_name`).
     """
     payload = gh_json(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", run) or {}
     blocking = []
-    for check in payload.get("check_runs") or []:
+    for check in newest_per_name(payload.get("check_runs") or []):
+        if check.get("name") in OWN_JOBS:
+            continue
         if check.get("status") != "completed":
             blocking.append(f"{check.get('name')} (still {check.get('status')})")
         elif check.get("conclusion") not in PASSING_CONCLUSIONS:

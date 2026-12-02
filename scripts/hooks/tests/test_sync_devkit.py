@@ -2080,11 +2080,14 @@ def test_devkits_own_paths_for_the_gated_tier_never_depend_on_a_consumer():
         "frontend/src/worktreePort.test.ts",
         "scripts/desktop.py",
         "scripts/hooks/tests/test_desktop.py",
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
     )
 
 
 DESKTOP_ON = '[desktop]\nenabled = true\nsolution = "App.slnx"\n'
 DESKTOP_FILES = ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py")
+NOTIFY_FILES = ("scripts/devkit_notify.py", "scripts/hooks/tests/test_devkit_notify.py")
 
 
 def test_the_desktop_gate_delivers_its_files_from_the_repo_root(tmp_path):
@@ -2110,7 +2113,46 @@ def test_the_two_gates_resolve_independently(tmp_path):
     assert set(sh.gated_source_paths_off(desk)) == {
         "frontend/src/worktreePort.ts",
         "frontend/src/worktreePort.test.ts",
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
     }
+
+
+NOTIFY_ON = '[paths]\napp = "src/pkg/"\n[notify]\nenabled = true\n'
+
+
+def test_the_notify_gate_puts_the_sender_in_the_app_package(tmp_path):
+    """The sender lands where a container image built from the app package holds it, and
+    is read from devkit's `scripts/`; its test is named from the root on both sides."""
+    on = _consumer(tmp_path / "app", NOTIFY_ON)
+    assert sh.notify_app(on) == "src/pkg/"
+    assert sh.gate_prefixes(on) == {"notify": "src/pkg/", "notify-tests": ""}
+    assert sh.gated_paths(on) == (
+        "src/pkg/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    )
+    assert sh.source_map(on) == {"src/pkg/devkit_notify.py": "scripts/devkit_notify.py"}
+
+
+def test_the_notify_gate_is_off_unless_the_table_says_true(tmp_path):
+    for table in ("", "[notify]\nenabled = false\n", '[notify]\nenabled = "yes"\n'):
+        off = _consumer(tmp_path / str(len(table)), '[paths]\napp = "pkg/"\n' + table)
+        assert sh.notify_app(off) == ""
+        assert sh.gated_paths(off) == ()
+        assert set(sh.gated_source_paths_off(off)) >= {
+            "scripts/devkit_notify.py",
+            "scripts/hooks/tests/test_devkit_notify.py",
+        }
+
+
+def test_a_consumer_whose_app_is_scripts_needs_no_translation(tmp_path):
+    """devkit's own layout: the sender is at the same path on both sides."""
+    same = _consumer(tmp_path / "same", '[paths]\napp = "scripts"\n[notify]\nenabled = true\n')
+    assert sh.gated_paths(same) == (
+        "scripts/devkit_notify.py",
+        "scripts/hooks/tests/test_devkit_notify.py",
+    )
+    assert sh.source_map(same) == {}
 
 
 def test_a_desktop_tier_typo_is_off(tmp_path):
@@ -2181,7 +2223,10 @@ def test_the_on_disk_check_asks_a_flat_consumer_for_its_own_path(tmp_path):
     present, absent = _gated_expectations(flat, vendored=True)
 
     assert present == ("src/worktreePort.ts", "src/worktreePort.test.ts")
-    assert absent == DESKTOP_FILES, "only the tier it keeps off is looked for as a leak"
+    # Derived, not listed: a literal here went red the day a third gate (notify) landed.
+    off = tuple(p for p in sh.gated_source_paths() if not p.startswith("frontend/"))
+    assert absent == off, "only the tiers it keeps off are looked for as a leak"
+    assert set(DESKTOP_FILES + NOTIFY_FILES) <= set(absent)
     assert "frontend/src/worktreePort.ts" not in present
 
 

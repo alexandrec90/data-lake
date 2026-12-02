@@ -35,6 +35,9 @@ from __future__ import annotations
 MANIFEST: tuple[str, ...] = (
     # Test plumbing: the load_module() loader every vendored test imports.
     "scripts/hooks/tests/conftest.py",
+    # ...and its proof that one pytest over a project's `tests/` and this tree still
+    # binds each tree's bare `from conftest import` to its own conftest.
+    "scripts/hooks/tests/test_conftest_isolation.py",
     # Repo-shape contract: the vendored scripts' unvendored dependencies exist, and
     # the manifest that selects them is spelled right. No script of its own -- it
     # asserts against whatever the consuming repo already has.
@@ -359,6 +362,12 @@ DEFAULT_FRONTEND_SRC = "frontend/src/"
 # The `[desktop]` tier's gate. Its entries are named from the repo root on both sides,
 # so the prefix is empty and `source_map` never needs a translation for them.
 DESKTOP_GATE = "desktop"
+# The `[notify]` tier's two gates, both on when that table says `enabled = true`. Two
+# keys because its files land at two prefixes: the sender inside the app package, where
+# a container image built from that package holds it, and its test beside the other
+# vendored tests. devkit keeps the sender in `scripts/`, its own `[paths] app`.
+NOTIFY_GATE = "notify"
+NOTIFY_TESTS_GATE = "notify-tests"
 # A LITERAL dict, keys spelled as strings: `structure_check.vendored_paths` reads this
 # off the source with `ast.literal_eval` in every consumer, and a `Name` key would make
 # the whole literal unreadable there -- silently, as an empty exemption.
@@ -371,4 +380,9 @@ GATED_MANIFEST: dict[str, tuple[str, ...]] = {
     # recipe every desktop project shares, so a fix to the release reaches all of them on
     # their next `--pull` rather than staying in whichever template rendered them.
     "desktop": ("scripts/desktop.py", "scripts/hooks/tests/test_desktop.py"),
+    # The one sender every app's alerts go through, so each reaches the owner's phone and
+    # workstation by the same topic (`devkit_notify.py`). Named from the app package.
+    "notify": ("devkit_notify.py",),
+    # Its test, named from the repo root, which finds the sender through `[paths] app`.
+    "notify-tests": ("scripts/hooks/tests/test_devkit_notify.py",),
 }
