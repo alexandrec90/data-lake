@@ -110,6 +110,11 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_enforce_capped_bash.py",
     "scripts/hooks/invoke-capped.py",
     "scripts/hooks/tests/test_invoke_capped.py",
+    # The `.env` editor that prints key names only: the Write/Edit rule's one way to
+    # change a credential file, since Edit needs a Read that would put every secret in
+    # the transcript (2fda8900).
+    "scripts/hooks/env-keys.py",
+    "scripts/hooks/tests/test_env_keys.py",
     # The harness-events ledger: the stdlib-only append helper every gate above uses
     # to leave a central record of a block on this machine's devkit checkout (via
     # $DEVKIT_DIR; silent no-op without one), and the CLI that gives an agent's own
