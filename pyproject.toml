@@ -115,6 +115,8 @@ testpaths = ["tests"]
 markers = [
   "local: needs this workstation (the real SeaweedFS pool's keys and the user's archive), not a runner; run nightly by scripts/e2e.py",
   "ci_e2e: end-to-end on a hosted runner (a one-node SeaweedFS the test starts); run by scripts/e2e.py --ci in the PR Gate's E2E job",
+  "dashboard_e2e: scripts/lake-dashboard.py served over real HTTP (.claude/rules/dashboards.md); runs in the default suite",
+  "dashboard_perf: a lake-dashboard page answering within [dashboard] budget_ms while another request is held open; runs in the default suite",
 ]
 
 # Same ratchet rule as the consumer repo: raise it as coverage grows, never lower it to make a

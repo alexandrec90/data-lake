@@ -1,0 +1,134 @@
+"""`scripts/lake-dashboard.py` served over real HTTP: the end-to-end and performance tests
+`.claude/rules/dashboards.md` asks of a dashboard devkit's gateway serves.
+
+The default tier: the databases are SQLite files in a temp directory named by a sibling
+checkout's `.env`, the server is the script's own `ThreadingHTTPServer` on a loopback port
+of its choosing, and nothing reaches the pool or a Postgres.
+"""
+
+from __future__ import annotations
+
+import http.client
+import importlib.util
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+from sqlalchemy import create_engine, text
+
+from test_project_scripts import load_script
+
+dash = load_script("lake-dashboard.py")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load_dashboard_tests() -> ModuleType:
+    """The vendored timing helper, by path: `scripts/hooks` is not a package."""
+    path = REPO_ROOT / "scripts" / "hooks" / "dashboard_tests.py"
+    spec = importlib.util.spec_from_file_location("_lake_dashboard_tests", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclass resolves annotations through it
+    spec.loader.exec_module(module)
+    return module
+
+
+timing = _load_dashboard_tests()
+
+
+def _sqlite_checkout(root: Path, project: str) -> None:
+    """A sibling checkout whose `.env` names a SQLite database holding `listings`."""
+    checkout = root / project
+    checkout.mkdir(parents=True)
+    url = f"sqlite:///{(checkout / 'lake.db').as_posix()}"
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE listings (id INTEGER PRIMARY KEY, title TEXT)"))
+        connection.execute(text("INSERT INTO listings (title) VALUES ('loft'), ('studio')"))
+    engine.dispose()
+    (checkout / ".env").write_text(f"DATABASE_URL={url}\n", encoding="utf-8")
+
+
+@pytest.fixture
+def served(tmp_path) -> Iterator[str]:
+    """The dashboard over `tmp_path`'s checkouts, as its base URL."""
+    _sqlite_checkout(tmp_path, "app")
+    server = dash.ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(tmp_path))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def _get(url: str) -> tuple[int, str]:
+    host_port = url.split("//", 1)[1].split("/", 1)
+    host, port = host_port[0].split(":")
+    target = "/" + (host_port[1] if len(host_port) > 1 else "")
+    connection = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        connection.request("GET", target)
+        response = connection.getresponse()
+        return response.status, response.read().decode("utf-8")
+    finally:
+        connection.close()
+
+
+PAGES = ("/", "/db/app", "/db/app/main/listings")
+
+
+@pytest.mark.dashboard_e2e
+def test_each_page_is_served_with_the_data_it_shows(served):
+    status, index = _get(served + "/")
+    assert status == 200 and 'href="/db/app"' in index
+    status, database = _get(served + "/db/app")
+    assert status == 200 and "listings" in database
+    status, table = _get(served + "/db/app/main/listings?limit=1")
+    assert status == 200 and "loft" in table and "studio" not in table
+    assert _get(served + "/db/nowhere")[0] == 404
+
+
+@pytest.mark.dashboard_e2e
+def test_a_checkout_added_while_serving_appears_on_the_next_load(served, tmp_path):
+    assert 'href="/db/late"' not in _get(served + "/")[1]
+    _sqlite_checkout(tmp_path, "late")
+    assert 'href="/db/late"' in _get(served + "/")[1]
+
+
+@pytest.mark.dashboard_perf
+def test_every_page_answers_within_budget(served):
+    budget = timing.budget_seconds(REPO_ROOT)
+    slow = [said for page in PAGES if (said := timing.too_slow(served + page, budget))]
+    assert not slow, "\n".join(slow)
+
+
+@pytest.mark.dashboard_perf
+def test_pages_answer_within_budget_while_another_request_is_held(served, monkeypatch):
+    """A database that never answers holds its own request, not every other page."""
+    release = threading.Event()
+    held = threading.Event()
+    real_route = dash.route
+
+    def route(target, sources, *args, **kwargs):
+        if target.startswith("/db/app/main/"):
+            held.set()
+            release.wait(timeout=30)
+        return real_route(target, sources, *args, **kwargs)
+
+    monkeypatch.setattr(dash, "route", route)
+    stuck = threading.Thread(target=_get, args=(served + "/db/app/main/listings",))
+    stuck.start()
+    try:
+        assert held.wait(timeout=10), "the held request never reached the route"
+        budget = timing.budget_seconds(REPO_ROOT)
+        slow = [said for page in PAGES[:2] if (said := timing.too_slow(served + page, budget))]
+        assert not slow, "\n".join(slow)
+    finally:
+        release.set()
+        stuck.join(timeout=10)
