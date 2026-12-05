@@ -17,9 +17,18 @@ turns the switch on in every project whose dashboard devkit's gateway serves.
 
 **The timing half**, for those perf tests to share: `budget_seconds` is
 `[dashboard] budget_ms`, the most one request to an awake dashboard may take, and
-`too_slow` requests a URL a few times and says what went over. Import it from the test by
-path: `sys.path.insert(0, str(REPO_ROOT / "scripts" / "hooks"))`, then
-`import dashboard_tests`.
+`too_slow` requests a URL a few times and says what went over. Load it from the test by
+file, not by `sys.path` and `import dashboard_tests`: a project's mypy excludes
+`scripts/hooks/`, so that import fails lint with `import-not-found`. This loads as an
+untyped module mypy accepts, and needs no `sys.modules` entry, since nothing here looks
+its own module up by name (no `@dataclass`; `Timing` is a `NamedTuple` for that reason):
+
+    spec = importlib.util.spec_from_file_location(
+        "dashboard_tests", REPO_ROOT / "scripts" / "hooks" / "dashboard_tests.py"
+    )
+    assert spec is not None and spec.loader is not None
+    dt = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dt)
 
     python scripts/hooks/dashboard_tests.py                         # what this project owes
     python scripts/hooks/dashboard_tests.py http://127.0.0.1:PORT/  # time a URL
@@ -37,8 +46,8 @@ import sys
 import time
 import urllib.parse
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness_config
@@ -160,8 +169,7 @@ def budget_seconds(root: Path) -> float:
     return harness_config.load(root).dashboard.budget_ms / 1000
 
 
-@dataclass(frozen=True)
-class Timing:
+class Timing(NamedTuple):
     """One GET: its status (0 when none came back), how long it took, and why it failed."""
 
     url: str

@@ -8,6 +8,8 @@ a project that serves no dashboard.
 from __future__ import annotations
 
 import http.server
+import importlib.util
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -211,3 +213,18 @@ def test_the_budget_is_read_from_the_projects_manifest(tmp_path):
     assert dt.budget_seconds(tmp_path) == 1.0
     (tmp_path / ".devkit.toml").write_text("[dashboard]\nbudget_ms = 250\n", encoding="utf-8")
     assert dt.budget_seconds(tmp_path) == 0.25
+
+
+def test_a_projects_test_can_load_it_by_file_as_the_docstring_says():
+    """The docstring's loader, verbatim in shape: no `sys.modules` entry and no
+    `sys.path` import, which a project's mypy cannot resolve (it excludes
+    `scripts/hooks/`). A `@dataclass` here made `exec_module` raise `AttributeError`."""
+    path = REPO_ROOT / "scripts" / "hooks" / "dashboard_tests.py"
+    spec = importlib.util.spec_from_file_location("dashboard_tests_by_file", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert "dashboard_tests_by_file" not in sys.modules
+    timing = module.Timing("http://x/", 200, 0.01)
+    assert timing.ok and not module.Timing("http://x/", 0, 0.01, "boom").ok
+    assert "spec_from_file_location" in (dt.__doc__ or "")
