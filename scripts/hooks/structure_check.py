@@ -109,7 +109,10 @@ REMEDIES: dict[str, str] = {
     "react_state": "fold related useState calls into a reducer or a custom hook",
     "react_effects": "move effects into custom hooks, or derive the value instead",
     "suppressions": "fix what the tool found, or name the reason after the suppression "
-    "(`noqa: E402 - why`, `eslint-disable-line x -- why`)",
+    "(`noqa: E402 - why`, `eslint-disable-line x -- why`); mypy refuses text after "
+    "`type: ignore[code]`, so its reason is a comment of its own (`# why`), and each "
+    "suppression in a stack needs its own reason: "
+    "`# type: ignore[x]  # why  # noqa: E402 - why`",
     "any_types": "give it a type; `unknown` if the shape is truly open",
     "todos": "do it, or file it and delete the comment",
     "skipped_tests": "un-skip it, or delete it with the reason in the commit; a test only this "

@@ -55,6 +55,23 @@ def test_every_rule_has_a_remedy():
     assert set(sc.REMEDIES) == set(sc.RULES)
 
 
+def test_the_suppression_remedy_spells_a_stack_the_scanner_accepts():
+    """3c2f659b: a reason after the `noqa` alone moved the count onto the `type: ignore`
+    before it, and `- why` after `type: ignore[code]` is not a comment mypy accepts. The
+    remedy now spells the stacked form, so it must be one the scanner counts as explained."""
+    remedy = sc.REMEDIES["suppressions"]
+    stacked = remedy.rsplit("`", 2)[1]
+    assert "type: ignore[x]" in stacked and "noqa" in stacked
+    line = f"import x  {stacked}\n"
+    assert sc.scan_mod.scan_python(line).counts["suppressions"] == 0
+    assert (
+        sc.scan_mod.scan_python("import x  # type: ignore[x]  # noqa: E402 - why\n").counts[
+            "suppressions"
+        ]
+        == 1
+    )
+
+
 def test_the_skip_remedy_and_the_local_tier_rule_name_each_other():
     """A fixer writing the local tier was refused a `pytest.skip`, with a remedy that said
     only un-skip or delete, under a rule that read as if a skip were the tier's shape."""
