@@ -50,3 +50,8 @@ tasks = ["SeaweedFS data-lake pool", "Syncthing pool"]
 # no hook gates its commit or push, and every check runs after the merge.
 [delivery]
 flow = "direct"
+
+# devkit serves this project's dashboard, so its suite keeps dashboard_e2e and
+# dashboard_perf tests: .claude/rules/dashboards.md.
+[dashboard]
+enabled = true

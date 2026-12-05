@@ -77,6 +77,12 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/tests/test_structure_baseline.py",
     "scripts/hooks/structure_check.py",
     "scripts/hooks/tests/test_structure_check.py",
+    # A project with `[dashboard] enabled` keeps its own `dashboard_e2e` and
+    # `dashboard_perf` tests: the vendored test is that gate, and the module is also the
+    # timer every such perf test shares, against `[dashboard] budget_ms`.
+    "scripts/hooks/dashboard_tests.py",
+    "scripts/hooks/tests/test_dashboard_tests.py",
+    ".claude/rules/dashboards.md",
     # Where each agent CLI cuts a `--worktree` checkout, and which repo one belongs to.
     # Ships ahead of its two importers, which import it plainly and fail closed without it.
     "scripts/hooks/worktree_tiers.py",

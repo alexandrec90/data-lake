@@ -318,6 +318,22 @@ class ScheduleConfig:
 
 
 @dataclass(frozen=True)
+class DashboardConfig:
+    """This project serves a dashboard, and so owes its tests (`dashboard_tests.py`).
+
+    `enabled` is what the vendored `test_dashboard_tests.py` keys on: with it, the suite
+    must hold at least one test marked `dashboard_e2e` and one marked `dashboard_perf`.
+    devkit's own `local` tier checks every project its `projects.toml` gives a dashboard
+    says so here. `budget_ms` is the most one request to an awake dashboard may take --
+    the page or any data it fetches -- and what `dashboard_tests.budget_seconds` hands a
+    perf test. A wake is the gateway's `startSeconds`, not this.
+    """
+
+    enabled: bool = False
+    budget_ms: int = 1000
+
+
+@dataclass(frozen=True)
 class Config:
     """Shape of the project the harness scripts operate on."""
 
@@ -339,6 +355,7 @@ class Config:
     structure: StructureConfig = field(default_factory=StructureConfig)
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
+    dashboard: DashboardConfig = field(default_factory=DashboardConfig)
 
     def env(self, suffix: str) -> str:
         """The prefixed control-env name, e.g. env("SKIP_STOP_VERIFY")."""
@@ -549,40 +566,45 @@ def _schedule_from(raw: dict[str, Any], default: ScheduleConfig) -> ScheduleConf
     return replace(default, tasks=tuple(t.strip() for t in tasks if t.strip()))
 
 
+def _dashboard_from(raw: dict[str, Any], default: DashboardConfig) -> DashboardConfig:
+    # `is True`, as `[desktop] enabled` reads it: this key adds a gate, and a typo must
+    # not switch one on. A budget that is not a positive whole number keeps the default.
+    budget = _int_or(raw.get("budget_ms"), default.budget_ms)
+    return replace(
+        default,
+        enabled=raw.get("enabled", default.enabled) is True,
+        budget_ms=budget if budget > 0 else default.budget_ms,
+    )
+
+
 def from_dict(data: dict[str, Any]) -> Config:
     """Build a Config from an already-parsed manifest dict. Pure; never raises."""
     default = Config()
-    project = data.get("project", {}) if isinstance(data.get("project"), dict) else {}
-    paths = data.get("paths", {}) if isinstance(data.get("paths"), dict) else {}
-    db_raw = data.get("db", {}) if isinstance(data.get("db"), dict) else {}
-    fe_raw = data.get("frontend", {}) if isinstance(data.get("frontend"), dict) else {}
-    desk_raw = data.get("desktop", {}) if isinstance(data.get("desktop"), dict) else {}
-    notify_raw = data.get("notify", {}) if isinstance(data.get("notify"), dict) else {}
-    py_raw = data.get("python", {}) if isinstance(data.get("python"), dict) else {}
-    bash_raw = data.get("bash", {}) if isinstance(data.get("bash"), dict) else {}
-    docker_raw = data.get("docker", {}) if isinstance(data.get("docker"), dict) else {}
-    wt_raw = data.get("worktree", {}) if isinstance(data.get("worktree"), dict) else {}
-    tc_raw = data.get("test_contract", {}) if isinstance(data.get("test_contract"), dict) else {}
-    st_raw = data.get("structure", {}) if isinstance(data.get("structure"), dict) else {}
-    deliv_raw = data.get("delivery", {}) if isinstance(data.get("delivery"), dict) else {}
-    sched_raw = data.get("schedule", {}) if isinstance(data.get("schedule"), dict) else {}
+
+    def table(name: str) -> dict[str, Any]:
+        # A section that is not a table (`db = 1`) reads as absent, so its defaults hold.
+        raw = data.get(name)
+        return raw if isinstance(raw, dict) else {}
+
+    project, paths = table("project"), table("paths")
     return Config(
         env_prefix=str(project.get("env_prefix", default.env_prefix)),
         app_dir=str(paths.get("app", default.app_dir)),
         tests_dir=str(paths.get("tests", default.tests_dir)),
         unit_tests=str(paths.get("unit_tests", default.unit_tests)),
-        db=_db_from(db_raw, default.db),
-        frontend=_frontend_from(fe_raw, default.frontend),
-        desktop=_desktop_from(desk_raw, default.desktop),
-        notify=_notify_from(notify_raw, default.notify),
-        python=_python_from(py_raw, default.python),
-        bash=_bash_from(bash_raw, default.bash),
-        docker=_docker_from(docker_raw, default.docker),
-        worktree=_worktree_from(wt_raw, default.worktree),
-        test_contract=_test_contract_from(tc_raw, default.test_contract),
-        structure=_structure_from(st_raw, default.structure),
-        delivery=_delivery_from(deliv_raw, default.delivery),
-        schedule=_schedule_from(sched_raw, default.schedule),
+        db=_db_from(table("db"), default.db),
+        frontend=_frontend_from(table("frontend"), default.frontend),
+        desktop=_desktop_from(table("desktop"), default.desktop),
+        notify=_notify_from(table("notify"), default.notify),
+        python=_python_from(table("python"), default.python),
+        bash=_bash_from(table("bash"), default.bash),
+        docker=_docker_from(table("docker"), default.docker),
+        worktree=_worktree_from(table("worktree"), default.worktree),
+        test_contract=_test_contract_from(table("test_contract"), default.test_contract),
+        structure=_structure_from(table("structure"), default.structure),
+        delivery=_delivery_from(table("delivery"), default.delivery),
+        schedule=_schedule_from(table("schedule"), default.schedule),
+        dashboard=_dashboard_from(table("dashboard"), default.dashboard),
     )
 
 

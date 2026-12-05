@@ -59,6 +59,21 @@ def test_delivery_e2e_moves_the_tier_to_ci_only_by_its_one_word():
         assert cfg.from_dict({"delivery": {"e2e": bad}}).delivery.e2e == "", bad
 
 
+def test_dashboard_is_off_by_default_and_on_only_by_a_real_true():
+    """It adds a gate, so a typo must not switch one on."""
+    assert cfg.Config().dashboard == cfg.DashboardConfig(False, 1000)
+    assert cfg.from_dict({"dashboard": {"enabled": True}}).dashboard.enabled is True
+    for bad in ("true", 1, "yes", None, ["x"]):
+        assert cfg.from_dict({"dashboard": {"enabled": bad}}).dashboard.enabled is False, bad
+    assert cfg.from_dict({"dashboard": True}).dashboard == cfg.DashboardConfig()
+
+
+def test_dashboard_budget_is_a_positive_whole_number_or_the_default():
+    assert cfg.from_dict({"dashboard": {"budget_ms": 250}}).dashboard.budget_ms == 250
+    for bad in (0, -5, True, "fast", None, [1]):
+        assert cfg.from_dict({"dashboard": {"budget_ms": bad}}).dashboard.budget_ms == 1000, bad
+
+
 def test_defaults_are_a_minimal_neutral_harness():
     c = cfg.Config()
     assert c.env_prefix == "DEVKIT"
