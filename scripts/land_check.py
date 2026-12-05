@@ -171,6 +171,7 @@ DATACLASS_TABLES = {
     "structure": "StructureConfig",
     "delivery": "DeliveryConfig",
     "schedule": "ScheduleConfig",
+    "dashboard": "DashboardConfig",
 }
 
 Schema = Mapping[str, frozenset[str]]
