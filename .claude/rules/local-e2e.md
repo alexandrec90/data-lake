@@ -1,5 +1,5 @@
 ---
-description: Tests only this workstation can run -- the nightly local end-to-end tier and its scripts/e2e.py contract
+description: Tests only this workstation can run -- the nightly local end-to-end tier and its scripts/e2e.py contract, and the scripts/health.py runtime health check
 paths:
   - "**/test_*.py"
   - "**/*_test.py"
@@ -7,6 +7,7 @@ paths:
   - "**/*.spec.*"
   - scripts/e2e.py
   - scripts/deploy.py
+  - scripts/health.py
 ---
 
 # Rule: The local end-to-end tier
@@ -64,6 +65,29 @@ every fire, idle or not, in a detached tree at origin's tip, once per tip, with
 is stdlib-only or hands itself to the project's toolchain, does nothing when what is
 installed is already that tip, and is safe while someone is using the PC. Exit non-zero
 for a failed install; it is retried an hour on, and this tier is where it shows red.
+
+**What a program crashes on in use goes in `scripts/health.py`, not in a test.** A
+crash in use breaks no test, so nothing sent a fixer at it. The same job runs this
+script, when origin's default branch has one, on every fire, right after the deploy and
+the same way: a detached tree at origin's tip, the machine's Python, `DEVKIT_HEALTH=1`.
+A red one sends this project's fixer, which is told to write the test that should have
+failed. The script is optional: a project with nothing running has none.
+
+| The contract | |
+| --- | --- |
+| exit code | 0 healthy, anything else not |
+| each problem | a `FAILED <id>` line, the id stable across recurrences: the kind and where, never a time or a count, so forty of one crash are one fixer |
+| window | what happened since `DEVKIT_HEALTH_SINCE`, the time this machine installed the code it runs now, when the job sets it; a fix once deployed must make the crash it fixed history |
+| evidence | `logs/runtime-health.json` in the tree, which the fixer reads first |
+| a program not run on this machine | healthy |
+
+A Python program gets all of it from the vendored `scripts/hooks/runtime_errors.py`:
+`runtime_errors.install("<app>")` at startup records every unhandled exception and every
+log record at `ERROR`, and the whole `scripts/health.py` can be
+`sys.exit(runtime_errors.main(["--app", "<app>"]))`. A program in another language
+writes its own log and the script reads it, building `runtime_errors.Finding`s for
+`runtime_errors.report`. Log `ERROR` only for a defect someone has to fix: every such
+line sends a fixer.
 
 By hand: `python scripts/e2e.py` here. From devkit's checkout,
 `python scripts/e2e-pass.py run --no-wait <project>` shows what the night will see.

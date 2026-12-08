@@ -22,7 +22,8 @@ in the person's own checkout, with nobody asked to merge anything. The owner's d
 5. A conflict is left open and labelled: the scheduled fix pass sends a resolver, and
    the queue merges it after. Nothing here rebases or waits on a person.
 6. Once merged, the checkout the worktrees hang off fast-forwards to the merge, when it
-   sits clean on the default branch.
+   sits clean on the default branch -- or on the `land/` branch this run moved it to,
+   which it leaves for the default branch first.
 
 Vendored from devkit (`sync-devkit.py`'s MANIFEST), stdlib only, and everything it asks
 GitHub goes through `gh`. Tested in `scripts/hooks/tests/test_land.py`.
@@ -300,17 +301,34 @@ def main_checkout(repo: Repo, run) -> Path:
     return Path(first.removeprefix("worktree ")) if first else repo.root
 
 
-def sync_checkout(repo: Repo, run) -> str:
+def sync_checkout(repo: Repo, run, branch: str = "") -> str:
     """Fast-forward the main checkout to the merge; a sentence saying what happened.
 
     Never raises on the fetch: the PR has merged by now, and a failure here reported as
-    the run's failure hid the merge and sent a retry into a retired branch (81293b9c)."""
+    the run's failure hid the merge and sent a retry into a retired branch (81293b9c).
+
+    `branch` is the branch this run landed from. When `/land` ran in the main checkout
+    itself, `commit` moved that checkout off the default branch onto `branch`, and only
+    this run can know to move it back: nothing else treats `land/` as a task branch, so
+    the sweep read the merged commit as work stranded on a home branch. tvshell's
+    checkout sat on its spent `land/` branch for eleven days, and the local end-to-end
+    tier, which runs only in a checkout on its default branch, skipped it every night.
+    """
     target = main_checkout(repo, run)
     try:
         fetch(repo, run)
     except LandError as failed:
         return f"{target} left for the scheduled sync: {failed}"
     on = git(["branch", "--show-current"], run, target, check=False)
+    if branch.startswith(BRANCH_PREFIX) and on == branch:
+        if git(["status", "--porcelain", "--untracked-files=no"], run, target, check=False):
+            return f"{target} has uncommitted changes on {branch}: left for the scheduled sync"
+        git(["switch", "--quiet", repo.default], run, target, check=False)
+        on = git(["branch", "--show-current"], run, target, check=False)
+        if on == repo.default:
+            # Merged by now, and a squash leaves its commit unreachable from the default
+            # branch, so `-d` would refuse it.
+            git(["branch", "-D", branch], run, target, check=False)
     if on != repo.default:
         return f"{target} is on {on or 'a detached HEAD'}, not {repo.default}: left as it is"
     if git(["status", "--porcelain", "--untracked-files=no"], run, target, check=False):
@@ -393,7 +411,7 @@ def land(
     outcome = merge_it(repo, number, merger, run, sleep, clock)
     url = f"https://github.com/{repo.slug}/pull/{number}"
     if outcome == LANDED:
-        print(f"{url} merged. {sync_checkout(repo, run)}.")
+        print(f"{url} merged. {sync_checkout(repo, run, branch)}.")
     elif outcome == CONFLICT:
         print(f"{url} conflicts: the fix pass resolves it, and it merges itself after.")
     else:

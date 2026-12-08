@@ -158,6 +158,10 @@ MANIFEST: tuple[str, ...] = (
     # run on another pin; `toolchain` takes one per run, devkit's `worktree_env` per cut.
     "scripts/hooks/sibling_pins.py",
     "scripts/hooks/tests/test_sibling_pins.py",
+    # A program's runtime errors in one shape, and the `scripts/health.py` contract read
+    # off them: imported by the project's own code, so it travels with the harness.
+    "scripts/hooks/runtime_errors.py",
+    "scripts/hooks/tests/test_runtime_errors.py",
     # The vendoring tool itself, so a project can drift-check / pull / push, and the
     # path lists it reads -- this file. Cut out of the tool because every entry here
     # was a raise of its `file_lines` baseline; the tool cannot run without it, so a

@@ -575,6 +575,55 @@ def test_a_fetch_that_fails_after_the_merge_is_said_not_raised(world, monkeypatc
 def test_sync_checkout_leaves_a_checkout_on_another_branch(world):
     sh(["git", "switch", "--quiet", "-c", "mine"], world.checkout)
     assert "left as it is" in land.sync_checkout(repo_of(world), subprocess.run)
+    said = land.sync_checkout(repo_of(world), subprocess.run, "land/other-1126-160902")
+    assert "left as it is" in said, "a branch this run did not land from is the person's"
+
+
+def _landed_from_the_checkout(world, branch: str) -> None:
+    """The main checkout moved onto `branch` by `commit`, its PR merged on origin."""
+    sh(["git", "switch", "--quiet", "-c", branch], world.checkout)
+    (world.checkout / "s.txt").write_text("s\n", encoding="utf-8")
+    sh(["git", "add", "-A"], world.checkout)
+    sh(["git", "commit", "--quiet", "-m", "s"], world.checkout)
+    sh(["git", "push", "--quiet", "origin", "HEAD:main"], world.checkout)
+
+
+def test_a_checkout_land_moved_onto_its_branch_goes_home_once_merged(world):
+    """tvshell's checkout stayed on its spent `land/` branch for eleven days, read by the
+    sweep as work stranded on a home branch, and its local tier skipped every night."""
+    branch = "land/s-1126-160902"
+    _landed_from_the_checkout(world, branch)
+    said = land.sync_checkout(repo_of(world), subprocess.run, branch)
+    assert said.endswith("is at origin/main")
+    assert sh(["git", "branch", "--show-current"], world.checkout) == "main"
+    assert (world.checkout / "s.txt").exists()
+    assert not sh(["git", "branch", "--list", branch], world.checkout), "the spent branch goes"
+
+
+def test_a_land_branch_with_uncommitted_changes_is_left_where_it_is(world):
+    branch = "land/s-1126-160902"
+    _landed_from_the_checkout(world, branch)
+    (world.checkout / "s.txt").write_text("edited since\n", encoding="utf-8")
+    said = land.sync_checkout(repo_of(world), subprocess.run, branch)
+    assert "uncommitted changes" in said
+    assert sh(["git", "branch", "--show-current"], world.checkout) == branch
+
+
+def test_landing_from_the_main_checkout_itself_leaves_it_on_the_default_branch(world):
+    """The whole contract once more, typed in the checkout rather than a worktree."""
+    (world.checkout / "greeting.py").write_text("print('hi')\n", encoding="utf-8")
+    github = FakeGitHub(SimpleNamespace(tree=world.checkout))
+    outcome = land.land(
+        SimpleNamespace(cwd=str(world.checkout), title="Add a greeting", body="Because."),
+        run=github,
+        sleep=lambda _s: None,
+        clock=ticking(),
+        merger=merger,
+    )
+    assert outcome == land.LANDED
+    assert sh(["git", "branch", "--show-current"], world.checkout) == "main"
+    assert not sh(["git", "branch", "--list", f"{land.BRANCH_PREFIX}*"], world.checkout)
+    assert sh(["git", "log", "-1", "--format=%s"], world.checkout) == "Add a greeting"
 
 
 def test_settings_at_reads_a_ref_and_tolerates_none(world):
