@@ -125,6 +125,7 @@ def _toml_schema() -> dict[str, frozenset[str]]:
         "delivery": fields(cfg.DeliveryConfig),
         "schedule": fields(cfg.ScheduleConfig),
         "dashboard": fields(cfg.DashboardConfig),
+        "scripts": fields(cfg.ScriptsConfig),
     }
 
 

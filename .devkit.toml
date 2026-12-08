@@ -55,3 +55,8 @@ flow = "direct"
 # dashboard_perf tests: .claude/rules/dashboards.md.
 [dashboard]
 enabled = true
+
+# devkit serves this project's dashboard, and its scripts page runs every script
+# listed here; each one is listed or exempted: .claude/rules/dashboards.md.
+[scripts]
+enabled = true

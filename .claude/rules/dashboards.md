@@ -1,10 +1,11 @@
 ---
-description: A dashboard serves what workers already computed, and keeps its own end-to-end and performance tests
+description: A dashboard serves what workers already computed, keeps its own end-to-end and performance tests, and runs every script the project keeps
 paths:
   - "**/*dashboard*"
   - "**/test_*.py"
   - "**/*.spec.*"
   - .devkit.toml
+  - scripts/**
 ---
 
 # Rule: Dashboards read, workers compute
@@ -40,3 +41,29 @@ dashboard, adopting a devkit release turns the switch on here, in the adoption's
 
 Raising `budget_ms` relaxes a gate, so the ceiling rule in
 `.claude/rules/engineering.md` applies to it.
+
+## Every script runs from the dashboard
+
+**A script only a terminal can reach gets forgotten, and an agent then spends a session
+finding it again.** So with `[scripts] enabled` in `.devkit.toml`, every script under
+`scripts/` (a `.py` with a top-level `__main__` guard, or a shell script) is listed under
+`[[scripts.run]]`, with a one-line `description` and its inputs, or exempted under
+`[scripts.exempt]` with the reason as the value. The vendored
+`scripts/hooks/tests/test_script_index.py` fails the suite on any script neither listed
+nor exempted, on an exemption that matches nothing, and on an entry the page could not
+draw. **Add the entry in the same change as the script.** The adoption that turns
+`[dashboard]` on turns this switch on too.
+
+devkit's gateway serves the page on the dashboard's own port, at
+`/.devkit-gateway/scripts`, whether the dashboard is awake or asleep. Link to it from
+the dashboard's navigation. Its schema, and what a run may and may not be handed, are
+in `scripts/hooks/script_index.py`.
+
+**Exempt only what a button cannot run:** a script that prompts as it runs, needs
+elevation, or provisions the interpreter. Being rarely needed is a reason to list a
+script, not to exempt it. A script devkit's own jobs run (the end-to-end, deploy and
+health scripts of `.claude/rules/local-e2e.md`, the test and lint runners) needs neither:
+`script_index.RUN_BY_DEVKIT` names them.
+
+**Looking for a script? Read the index before searching:**
+`python scripts/hooks/script_index.py list`.
