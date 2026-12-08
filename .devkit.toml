@@ -60,3 +60,39 @@ enabled = true
 # listed here; each one is listed or exempted: .claude/rules/dashboards.md.
 [scripts]
 enabled = true
+
+# `run` is left off: it is the foreground supervisor the scheduled task starts, and it
+# never returns, so a button would hold a run open forever.
+[[scripts.run]]
+name = "archive-sync"
+description = "Register (install) or stop this PC's Syncthing pool scheduled task"
+command = ["{python}", "scripts/archive-sync.py"]
+args = [
+  { name = "command", kind = "choice", choices = ["install", "stop"], required = true },
+]
+
+[[scripts.run]]
+name = "pool-status"
+description = "Report this PC's SeaweedFS pool node and the pool's health"
+command = ["{python}", "scripts/storage-node.py", "status"]
+args = [
+  { name = "primary", kind = "text", flag = "--primary" },
+]
+
+[[scripts.run]]
+name = "pool-backup-meta"
+description = "Save a copy of the pool's filer index to this PC now"
+command = ["{python}", "scripts/storage-node.py", "backup-meta"]
+
+[[scripts.run]]
+name = "pool-point-consumers"
+description = "Repoint each sibling checkout's .env at the pool's primary (dry run unless apply)"
+command = ["{python}", "scripts/storage-node.py", "point-consumers"]
+args = [
+  { name = "to", kind = "text", flag = "--to" },
+  { name = "root", kind = "text", flag = "--root" },
+  { name = "apply", kind = "flag", flag = "--apply" },
+]
+
+[scripts.exempt]
+"scripts/lake-dashboard.py" = "the dashboard server itself: devkit's gateway starts it on its port and keeps it running, so a button run would never return"
