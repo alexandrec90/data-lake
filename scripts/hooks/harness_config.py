@@ -334,6 +334,48 @@ class DashboardConfig:
 
 
 @dataclass(frozen=True)
+class ScriptArg:
+    """One input a listed script takes, drawn as a field on the gateway's scripts page.
+
+    `kind` is `text`, `choice` (one of `choices`) or `flag` (a checkbox that adds
+    `flag`). `flag` empty makes a text or choice value positional. Kept as written:
+    `script_index.problems` says what is wrong with one, rather than this dropping it.
+    """
+
+    name: str = ""
+    kind: str = "text"
+    flag: str = ""
+    choices: tuple[str, ...] = ()
+    default: str = ""
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class ScriptEntry:
+    """One script a person can run from the gateway's scripts page (`[[scripts.run]]`)."""
+
+    name: str = ""
+    description: str = ""
+    command: tuple[str, ...] = ()
+    args: tuple[ScriptArg, ...] = ()
+
+
+@dataclass(frozen=True)
+class ScriptsConfig:
+    """Every script this project keeps is runnable from its dashboard, or says why not.
+
+    `enabled` is what the vendored `test_script_index.py` keys on: with it, each entry
+    point under `dirs` must be named by a `run` entry's command or matched by an `exempt`
+    pattern, whose value is the reason. `script_index.py` is the check and the index.
+    """
+
+    enabled: bool = False
+    dirs: tuple[str, ...] = ("scripts/",)
+    run: tuple[ScriptEntry, ...] = ()
+    exempt: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Config:
     """Shape of the project the harness scripts operate on."""
 
@@ -356,6 +398,7 @@ class Config:
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
     schedule: ScheduleConfig = field(default_factory=ScheduleConfig)
     dashboard: DashboardConfig = field(default_factory=DashboardConfig)
+    scripts: ScriptsConfig = field(default_factory=ScriptsConfig)
 
     def env(self, suffix: str) -> str:
         """The prefixed control-env name, e.g. env("SKIP_STOP_VERIFY")."""
@@ -577,6 +620,50 @@ def _dashboard_from(raw: dict[str, Any], default: DashboardConfig) -> DashboardC
     )
 
 
+def _script_args(value: Any) -> tuple[ScriptArg, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        ScriptArg(
+            name=str(raw.get("name", "")),
+            kind=str(raw.get("kind", "text")),
+            flag=str(raw.get("flag", "")),
+            choices=_as_str_tuple(raw.get("choices"), ()),
+            default=str(raw.get("default", "")),
+            # `is True`, so a typo reads as optional rather than refusing every run.
+            required=raw.get("required") is True,
+        )
+        for raw in value
+        if isinstance(raw, dict)
+    )
+
+
+def _script_entries(value: Any) -> tuple[ScriptEntry, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        ScriptEntry(
+            name=str(raw.get("name", "")),
+            description=str(raw.get("description", "")),
+            command=_as_str_tuple(raw.get("command"), ()),
+            args=_script_args(raw.get("args")),
+        )
+        for raw in value
+        if isinstance(raw, dict)
+    )
+
+
+def _scripts_from(raw: dict[str, Any], default: ScriptsConfig) -> ScriptsConfig:
+    # `is True`, as `[dashboard] enabled` reads it: this key adds a gate.
+    return replace(
+        default,
+        enabled=raw.get("enabled", default.enabled) is True,
+        dirs=_as_str_tuple(raw.get("dirs"), default.dirs),
+        run=_script_entries(raw.get("run")),
+        exempt=_env_map(raw.get("exempt"), default.exempt),
+    )
+
+
 def from_dict(data: dict[str, Any]) -> Config:
     """Build a Config from an already-parsed manifest dict. Pure; never raises."""
     default = Config()
@@ -605,6 +692,7 @@ def from_dict(data: dict[str, Any]) -> Config:
         delivery=_delivery_from(table("delivery"), default.delivery),
         schedule=_schedule_from(table("schedule"), default.schedule),
         dashboard=_dashboard_from(table("dashboard"), default.dashboard),
+        scripts=_scripts_from(table("scripts"), default.scripts),
     )
 
 
