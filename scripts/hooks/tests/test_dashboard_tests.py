@@ -56,7 +56,9 @@ def test_a_mention_in_a_string_or_a_comment_is_not_a_mark():
 
 
 def test_another_marker_or_unparseable_source_marks_nothing():
-    assert dt.markers_in_python("import pytest\n@pytest.mark.local\ndef test_x(): pass\n") == set()
+    # Not a tier marker: a consumer's own test greps `scripts/hooks/tests/` for its
+    # local tier's marker by text, and a string naming it here once read as one applied.
+    assert dt.markers_in_python("import pytest\n@pytest.mark.slow\ndef test_x(): pass\n") == set()
     assert dt.markers_in_python("def (:\n") == set()
 
 

@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.120",
+  "devkit_tag": "v0.11.121",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "fd35a14b7d6ab089d1f2afbd5b367e427d590415592fa2b6ab3306ba5bc2277c",
@@ -44,7 +44,7 @@
     "scripts/hooks/tests/test_codex_session_start.py": "07ae427307859e4e583ccacdfb78afdca8148e3872d0f2afa93a38d7b321ead0",
     "scripts/hooks/tests/test_codex_translation.py": "8ea42fb4d0034e5a2ea5d5858e1f53d83525282068d0bd0bc340a094b327285e",
     "scripts/hooks/tests/test_conftest_isolation.py": "d988083dd6269c58db8160d1580d888f44771aa7920143280c4eac4f70b29bd0",
-    "scripts/hooks/tests/test_dashboard_tests.py": "b4d8c9d518ffbfc550e57dcd59f7b1aaa380fdfe90c544b5593db791a5483655",
+    "scripts/hooks/tests/test_dashboard_tests.py": "a603a7f5f5fabeeaf2bce5b1fd1f21a573fa4dd2cfa918d73994bbda792f3892",
     "scripts/hooks/tests/test_devkit_temproot.py": "6339275b60a82e7855bbffa0608323318a22cfa0eb277d1a392d353cb0ab5c6c",
     "scripts/hooks/tests/test_enforce_capped_bash.py": "6e85385e52eb0c6501b35da332b3979884bbf53ac2bc61aa0df0a3b6f0e42203",
     "scripts/hooks/tests/test_env_keys.py": "b3edded35a25e572b34cb510bab518cac1ecbd7e48045c15b221c36253637b31",
