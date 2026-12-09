@@ -10,9 +10,20 @@ reads it trusts that, and two gate runs finish in any order.
 import json
 from types import SimpleNamespace
 
+import pytest
 from conftest import load_module
 
 green = load_module("scripts/green-ref.py")
+REAL_PAUSE = green.pause
+
+
+@pytest.fixture(autouse=True)
+def no_waiting(monkeypatch):
+    """Retries pause between tries; the record of pauses is what a test reads instead."""
+    paused: list[float] = []
+    monkeypatch.setattr(green, "pause", paused.append)
+    return paused
+
 
 REPO = "owner/repo"
 OLD = "1" * 40
@@ -107,12 +118,62 @@ def test_a_commit_already_there_moves_nothing():
 def test_a_failed_read_is_not_a_missing_branch():
     """Read as missing, a transient 500 would be answered by trying to create the branch."""
     run = FakeRun({f"{NEW}...main": "identical"}, read_error="HTTP 500: Server Error")
-    try:
-        green.main(env(), run)
-    except green.GhError:
-        assert run.writes() == []
-    else:
-        raise AssertionError("a failed read must not be swallowed")
+    assert green.main(env(), run) == 0
+    assert run.writes() == []
+    refused = FakeRun({f"{NEW}...main": "identical"}, read_error="HTTP 403: Forbidden")
+    with pytest.raises(green.GhError, match="403"):
+        green.main(env(), refused)
+    assert refused.writes() == []
+
+
+def test_github_failing_past_every_retry_leaves_green_and_the_run_clean(capsys, no_waiting):
+    """d68d704e: one HTTP 500 from the compare API turned a consumer's hourly run red and
+    sent a fixer at a project with nothing to fix. The next scheduled run moves `green`."""
+    busy = "gh: Server Error: Sorry, this diff is temporarily unavailable (HTTP 500)"
+
+    def failing(argv, **_):
+        return SimpleNamespace(stdout="", stderr=busy, returncode=1)
+
+    assert green.main(catching_up(), failing) == 0
+    assert "::warning::green stays where it is" in capsys.readouterr().out
+    assert no_waiting == list(green.RETRY_DELAYS)
+
+
+def test_a_transient_failure_is_asked_again(no_waiting):
+    answers = [
+        SimpleNamespace(stdout="", stderr="HTTP 502: Bad Gateway", returncode=1),
+        SimpleNamespace(stdout="ok", stderr="", returncode=0),
+    ]
+    calls: list[list[str]] = []
+
+    def flaky(argv, **_):
+        calls.append(argv)
+        return answers[len(calls) - 1]
+
+    assert green.gh(["api", "x"], flaky) == "ok"
+    assert len(calls) == 2
+    assert no_waiting == [green.RETRY_DELAYS[0]]
+
+
+def test_a_refusal_is_not_asked_again(no_waiting):
+    calls: list[list[str]] = []
+
+    def refusing(argv, **_):
+        calls.append(argv)
+        return SimpleNamespace(stdout="", stderr="HTTP 422: Unprocessable", returncode=1)
+
+    with pytest.raises(green.GhError, match="422"):
+        green.gh(["api", "x"], refusing)
+    assert len(calls) == 1
+    assert no_waiting == []
+
+
+def test_transient_reads_githubs_side_not_the_request():
+    assert green.transient(green.GhError("gh api x exited 1: HTTP 503"))
+    assert green.transient(green.GhError("gh: Server Error: heavy server load"))
+    assert green.transient(green.GhError("dial tcp: i/o timeout"))
+    assert not green.transient(green.GhError("HTTP 404: Not Found"))
+    assert not green.transient(green.GhError("HTTP 422: Reference cannot be updated"))
 
 
 def test_it_refuses_to_guess():
@@ -190,9 +251,12 @@ def test_gh_attaches_stderr_to_a_failure():
     def failing(argv, **_):
         return SimpleNamespace(stdout="", stderr="HTTP 503", returncode=1)
 
-    try:
+    with pytest.raises(green.GhError, match="503"):
         green.gh(["api", "x"], failing)
-    except green.GhError as error:
-        assert "503" in str(error)
-    else:
-        raise AssertionError("a failed call must raise")
+
+
+def test_pause_sleeps(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(green.time, "sleep", slept.append)
+    REAL_PAUSE(5)
+    assert slept == [5]

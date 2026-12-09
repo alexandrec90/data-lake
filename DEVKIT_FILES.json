@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.121",
+  "devkit_tag": "v0.11.122",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "fd35a14b7d6ab089d1f2afbd5b367e427d590415592fa2b6ab3306ba5bc2277c",
@@ -15,7 +15,7 @@
     ".github/workflows/dependabot-automerge.yml": "1782e8effd815ab874839d4d37958e9ebd5e1b69bccd55b80bee02836cfa69da",
     ".github/workflows/scheduled-failure-issue.yml": "6edc92ce928331be15258d8eba23db31f86a34be1a67cc2c3f9c4e0ea483fa94",
     "scripts/devkit_manifest.py": "9c66b32c827ed0debf4955792c95e69a9442ac53d4acdde566fb4c7ea6c2bd43",
-    "scripts/green-ref.py": "db73dbe3447368fa0110c1fb46a846200b43c2151f272f0c1e1d2d4f1dfa2c1e",
+    "scripts/green-ref.py": "20925bd54853ad113f206c1d5984d9c38f752ed768b65ae8a19612c1f65793a3",
     "scripts/hooks/code_text.py": "e4afeaeb5caa3221b1f48349d6b317f850414008b0025195fa658fb00ca06016",
     "scripts/hooks/codex-hook-adapter.py": "64024c96f711775ebb70ea85f0c3eec35332596c76874e9c88d6c4cedc6d3f42",
     "scripts/hooks/codex-hook-schema.json": "bfefbcc8c6b9b0d0ad23f548efc6abd5e2787fb156df7729b1c3cbb42005bda5",
@@ -48,7 +48,7 @@
     "scripts/hooks/tests/test_devkit_temproot.py": "6339275b60a82e7855bbffa0608323318a22cfa0eb277d1a392d353cb0ab5c6c",
     "scripts/hooks/tests/test_enforce_capped_bash.py": "6e85385e52eb0c6501b35da332b3979884bbf53ac2bc61aa0df0a3b6f0e42203",
     "scripts/hooks/tests/test_env_keys.py": "b3edded35a25e572b34cb510bab518cac1ecbd7e48045c15b221c36253637b31",
-    "scripts/hooks/tests/test_green_ref.py": "0c7ea6ee7e384591f1a25ec1ec8a8708d7d3b4351e736b7392b66036782845dc",
+    "scripts/hooks/tests/test_green_ref.py": "b0c48d759da322d57bced1779cc8f0519fc052418c2761e904b28a91f8e5a160",
     "scripts/hooks/tests/test_harness_config.py": "bf9192218d3f004f7fa78b7a589fa2df2fe798cebaff8d8f4a7b5d8b6b1564c2",
     "scripts/hooks/tests/test_harness_events.py": "d97c704614adad6864d1bde028ecf6b5ee916d88e3428c4c8e2ca7facb144378",
     "scripts/hooks/tests/test_hook_execution_contract.py": "833f23fc9ee40dc863b9a98e01e5205d38fcf9d2a8fc714eaca549c9e9100fcb",
