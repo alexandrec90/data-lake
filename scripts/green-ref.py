@@ -28,8 +28,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
+import time
 
 GREEN = "green"
 
@@ -50,15 +52,47 @@ GATE_EVENTS = ("push", "workflow_dispatch")
 CATCH_UP_RUNS = 10
 
 
+# GitHub failing on its own side or the network's, as `gh` words it. d68d704e: one
+# `HTTP 500` ("this diff is temporarily unavailable due to heavy server load") from the
+# compare API turned a consumer's hourly Auto-merge run red and sent a fixer at a project
+# that had nothing to fix. A subset of devkit's `sweep._TRANSIENT`, copied rather than
+# imported because this file is vendored alone and runs in a consumer's CI.
+_TRANSIENT = re.compile(
+    r"\bHTTP 5\d\d\b|\bHTTP 408\b|server error|bad gateway|service unavailable"
+    r"|timeout|timed out|error connecting|connection (?:was )?reset|could not resolve host",
+    re.I,
+)
+
+# Seconds between tries of a call that failed transiently. After the last, the run ends
+# clean and says so: `green` stays where it is, and the next scheduled run asks again.
+RETRY_DELAYS = (5, 20)
+
+
 class GhError(RuntimeError):
     """A `gh` invocation that failed, with its stderr attached."""
 
 
+def transient(error: GhError) -> bool:
+    """Whether `error` was GitHub or the network failing, not the request being refused."""
+    return bool(_TRANSIENT.search(str(error)))
+
+
+def pause(seconds: float) -> None:
+    time.sleep(seconds)
+
+
 def gh(args: list[str], run) -> str:
-    result = run(["gh", *args], capture_output=True, text=True, check=False)
-    if result.returncode != 0:
-        raise GhError(f"gh {' '.join(args)} exited {result.returncode}: {result.stderr.strip()}")
-    return result.stdout
+    """`gh` with `args`: its stdout. A transient failure is asked again `RETRY_DELAYS`
+    times; any failure that outlasts them, or is not transient, raises `GhError`."""
+    for delay in (*RETRY_DELAYS, None):
+        result = run(["gh", *args], capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            return result.stdout
+        error = GhError(f"gh {' '.join(args)} exited {result.returncode}: {result.stderr.strip()}")
+        if delay is None or not transient(error):
+            raise error
+        pause(delay)
+    raise AssertionError("unreachable")
 
 
 def relation(repo: str, older: str, newer: str, run) -> str:
@@ -131,6 +165,20 @@ def advance(repo: str, sha: str, base: str, run) -> str:
 
 
 def main(env: dict[str, str] | None = None, run=None) -> int:
+    """Move `green` as the environment asks. GitHub failing past every retry ends the run
+    clean with a warning, not red: `green` only ever trails, and the hourly scheduled
+    run moves it on its own, while a red run sends a fixer at a project with nothing to
+    fix. Any other failure raises."""
+    try:
+        return _move(env, run)
+    except GhError as error:
+        if not transient(error):
+            raise
+        print(f"::warning::{GREEN} stays where it is; GitHub failed, next run asks again: {error}")
+        return 0
+
+
+def _move(env: dict[str, str] | None, run) -> int:
     env = dict(os.environ) if env is None else env
     run = subprocess.run if run is None else run
     repo = env.get("GH_REPO", "").strip()
