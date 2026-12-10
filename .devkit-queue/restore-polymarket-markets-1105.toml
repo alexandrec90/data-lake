@@ -1,0 +1,29 @@
+# 2026-12-10: the pool lost the bytes of four objects written 2026-11-12 ~11:10 EST, as
+# DESKTOP-B9FC8VP went off: `_catalog/social_scraper_polymarket_markets.json` and the
+# dt=2026-10-27, 11-03 and 11-05 partitions of that dataset. The fixer rebuilt the
+# manifest from the partitions still readable, re-wrote 10-27 and 11-03 from the filer's
+# cache, and deleted 11-05, whose rows only social-scraper's Postgres still holds -- on
+# the collector PC, B9FC8VP; the database on ML5F3PJ was empty at the time.
+when = "merged"
+on = "desktop-b9fc8vp"
+agent = """
+Put the rows of the lost lake partition
+`social_scraper/polymarket_markets/platform=polymarket/dt=2026-11-05/part.parquet`
+(bucket `data-lake` on the SeaweedFS pool) back, from social-scraper's own database.
+
+1. In the social-scraper checkout on this PC, check that its Postgres (`DATABASE_URL` in
+   its `.env`; the `social-scraper-db-1` container) holds rows in `polymarket_markets`.
+   If it holds none, this is not the collector PC: find the one whose database does
+   (`logs/handoff.json` in social-scraper says where the collector runs) and do the rest
+   there. Do not export from an empty database.
+2. Delete only that dataset's watermark, so the next export re-sends every market row:
+   `DELETE FROM export_watermarks WHERE dataset = 'social_scraper_polymarket_markets';`
+   The partition merge is idempotent, so the partitions already in the bucket are
+   rewritten unchanged and the manifest gains the 11-05 entry.
+3. Run social-scraper's export (`uv run social-scraper export`, without `--full`, which
+   would clear every dataset's watermark) and check it reports no error for
+   `social_scraper_polymarket_markets`.
+4. Finished when `python scripts/storage-node.py fsck` in data-lake exits 0 and the
+   manifest `_catalog/social_scraper_polymarket_markets.json` lists a dt=2026-11-05
+   partition (if the database holds markets created that day).
+"""

@@ -85,6 +85,11 @@ description = "Save a copy of the pool's filer index to this PC now"
 command = ["{python}", "scripts/storage-node.py", "backup-meta"]
 
 [[scripts.run]]
+name = "pool-fsck"
+description = "Name every archive object whose bytes no pool PC holds any more (read-only)"
+command = ["{python}", "scripts/storage-node.py", "fsck"]
+
+[[scripts.run]]
 name = "pool-point-consumers"
 description = "Repoint each sibling checkout's .env at the pool's primary (dry run unless apply)"
 command = ["{python}", "scripts/storage-node.py", "point-consumers"]

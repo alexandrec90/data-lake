@@ -118,6 +118,18 @@ def test_every_catalogued_dataset_reads_back_from_two_pcs(pool):
         assert_copies(pool, key)
 
 
+def test_no_object_has_lost_its_bytes(pool):
+    """Every filer entry's chunks are on a volume server, in the whole pool.
+
+    The read-back above samples one partition per dataset, and the filer's chunk cache can
+    serve an entry for a while after its bytes are gone, so a loss surfaced as an opaque
+    `InternalError` on whichever manifest happened to be uncached. `volume.fsck` names
+    every such entry at once. A red here is data loss: re-write the named objects from
+    their producer, or delete an entry nobody can re-write (`storage-node.py fsck`).
+    """
+    assert sn.fsck(sn.HOME) == []
+
+
 def test_the_social_export_loads_into_a_consumers_table(pool):
     """`social_posts` is only ever filled this way, from a layout social-scraper owns.
 

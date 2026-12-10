@@ -645,8 +645,9 @@ def shell_failed(returncode: int, output: str) -> bool:
     return any(not line.endswith("already exists") for line in errors)
 
 
-def _shell(node: Node, home: Path, script: str, timeout: float = 120) -> None:
-    """Feed `script` to `weed shell` on the primary; raise if it reports an error."""
+def _shell_output(node: Node, home: Path, script: str, timeout: float = 120) -> str:
+    """Feed `script` to `weed shell` on the primary and return what it printed; raise,
+    after printing it, if it reports an error."""
     out = subprocess.run(
         shell_args(node, home),
         input=script,
@@ -655,9 +656,15 @@ def _shell(node: Node, home: Path, script: str, timeout: float = 120) -> None:
         timeout=timeout,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    print(out.stdout.strip())
     if shell_failed(out.returncode, out.stdout + out.stderr):
+        print(out.stdout.strip())
         raise RuntimeError(out.stderr.strip() or "weed shell reported an error (above)")
+    return out.stdout
+
+
+def _shell(node: Node, home: Path, script: str, timeout: float = 120) -> None:
+    """Feed `script` to `weed shell` on the primary, printing what it says."""
+    print(_shell_output(node, home, script, timeout).strip())
 
 
 def shell_script(commands: list[str]) -> str:
@@ -668,6 +675,46 @@ def shell_script(commands: list[str]) -> str:
 def shell(commands: list[str], home: Path = HOME, timeout: float = 600) -> None:
     """Run `commands` in `weed shell` against the primary, printing what it says."""
     _shell(_read_node(home), home, shell_script(commands), timeout=timeout)
+
+
+# `volume.fsck` in the direction that finds data loss: filer entries whose chunks no
+# volume server holds. It reports and changes nothing without a `-really...` flag, and
+# it refuses to run outside the shell's admin lock.
+FSCK_COMMANDS = ["lock", "volume.fsck -findMissingChunksInFiler", "unlock"]
+
+
+def lost_entries(output: str) -> list[str]:
+    """The filer paths `volume.fsck -findMissingChunksInFiler` named, once each.
+
+    It prints a lost entry as its bare path, once per volume server it checked; every
+    other line it prints ("checking directory /...", "find missing file chunks in ...",
+    "total ...") opens with a word.
+    """
+    return sorted({line.strip() for line in output.splitlines() if line.startswith("/")})
+
+
+def fsck(home: Path = HOME, timeout: float = 1800) -> list[str]:
+    """Every filer entry whose bytes are gone from every volume server.
+
+    Such an entry still lists, and while the filer's chunk cache holds it may even read,
+    but an S3 GET of it fails as `InternalError` once the cache lets go -- which is how
+    the pool reported three partitions and the manifest of
+    `social_scraper_polymarket_markets` lost when their 2026-11-12 writes went to a
+    volume node being switched off. A lost entry cannot be repaired from the pool: the
+    bytes are re-written by whoever produced them, and the entry deleted if they cannot.
+    """
+    script = shell_script(FSCK_COMMANDS)
+    return lost_entries(_shell_output(_read_node(home), home, script, timeout=timeout))
+
+
+def report_fsck(home: Path = HOME) -> None:
+    """Print each lost entry; raise if there is one, so `storage-node fsck` exits 1."""
+    lost = fsck(home)
+    for path in lost:
+        print(path)
+    if lost:
+        raise RuntimeError(f"lost entries, with no copy of their bytes: {len(lost)}")
+    print("fsck: every filer entry's chunks are on a volume server")
 
 
 def _wait_for_filer(node: Node, timeout_s: float = 180) -> None:
@@ -1020,6 +1067,7 @@ def main(argv: list[str] | None = None) -> int:
     p_point.add_argument("--apply", action="store_true", help="write; without it, a dry run")
     p_shell = sub.add_parser("shell", help="run weed shell lines against the primary")
     p_shell.add_argument("commands", nargs="+", help='one line each, e.g. "volume.list"')
+    sub.add_parser("fsck", help="name every filer entry whose bytes no volume holds")
     for name in ("credentials", "backup-meta", "run", "stop"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
@@ -1030,6 +1078,7 @@ def main(argv: list[str] | None = None) -> int:
         "status": lambda: status(args.primary, HOME),
         "configure-buckets": lambda: configure_buckets(args.pin, HOME, args.replication),
         "shell": lambda: shell(args.commands, HOME),
+        "fsck": lambda: report_fsck(HOME),
         "credentials": lambda: credentials(HOME),
         "backup-meta": lambda: print(backup_meta(HOME)),
         "promote": lambda: promote(HOME, Path(args.root) if args.root else CONSUMER_ROOT),
