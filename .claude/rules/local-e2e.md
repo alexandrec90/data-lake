@@ -90,4 +90,5 @@ writes its own log and the script reads it, building `runtime_errors.Finding`s f
 line sends a fixer.
 
 By hand: `python scripts/e2e.py` here. From devkit's checkout,
-`python scripts/e2e-pass.py run --no-wait <project>` shows what the night will see.
+`python scripts/e2e-pass.py run --no-wait <project>` shows what the night will see, and
+`python scripts/e2e-pass.py health <project>` runs the health check alone.
