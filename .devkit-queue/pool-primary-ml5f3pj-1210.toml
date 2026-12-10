@@ -1,0 +1,8 @@
+# 2026-12-10: DESKTOP-ML5F3PJ (100.100.229.119) became the pool's primary and
+# DESKTOP-B9FC8VP its volume node. Both were repointed by hand; this reaches the laptop,
+# which was off. `every-machine`, not its hostname: a hostname's task moves to another PC
+# after three days, and the laptop may be off longer. Re-running it on a PC already
+# repointed changes nothing, and a checkout whose .env names no pool is left alone.
+when = "merged"
+on = "every-machine"
+run = "python scripts/storage-node.py point-consumers --to 100.100.229.119 --apply"

@@ -117,8 +117,12 @@ is still a valid backend.
 
 | Node | Tailscale IP | Runs |
 | --- | --- | --- |
-| DESKTOP-B9FC8VP | 100.76.121.58 | primary: master, filer, S3 gateway (`:8333`), volume |
-| DESKTOP-ML5F3PJ | 100.100.229.119 | volume |
+| DESKTOP-ML5F3PJ | 100.100.229.119 | primary: master, filer, S3 gateway (`:8333`), volume |
+| DESKTOP-B9FC8VP | 100.76.121.58 | volume |
+
+ML5F3PJ is the primary because it is the one PC the user sits at; the others are reached
+from it over RustDesk, so they may be off for weeks (B9FC8VP was, 2026-11-12 to 12-10,
+with the master on it, and the pool was down the whole time).
 
 Consumers read the archive over S3 — `ibkr_trader`'s scheduler container reads
 social-scraper's export from the bucket — so a broken download is a real failure mode:
@@ -126,8 +130,9 @@ social-scraper's export from the bucket — so a broken download is a real failu
 
 Two buckets with different placements: `data-lake` (the archive) keeps **two copies on
 different PCs** (`001`); `raw-dumps` (downloaded source dumps, re-fetchable) keeps one,
-pinned to ML5F3PJ (`configure-buckets --pin`, saved in `pins.json`) so the dumps fill the
-larger drive. A pin only takes effect once the bucket has no writable volume on any other
+on B9FC8VP: its volumes are there, and the pool's filer config still pins the bucket's new
+volumes to that node, though `pins.json` on the primary is empty since the 2026-12-10
+handover. So while B9FC8VP is off, `raw-dumps` neither reads nor writes. A pin only takes effect once the bucket has no writable volume on any other
 node: the master hands out an existing volume before it grows one on the pinned node, so
 pinning a bucket that already has volumes elsewhere fails writes as `no writable volumes`
 until the empty ones are deleted.
