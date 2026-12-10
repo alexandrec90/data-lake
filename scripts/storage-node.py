@@ -33,6 +33,10 @@ every node's supervisor saves a copy of it daily to its own `meta/`, the volume 
 the tailnet. If the primary's drive dies, a volume node still holds the bytes (`001`) and
 the index: a new primary restores it with `fs.meta.load` in `weed shell`.
 
+To look at the pool by hand, `shell "volume.list" "fs.configure"` runs each argument as a
+`weed shell` line against the primary. Do not pipe into `weed.exe shell` from
+PowerShell: its pipe never delivers EOF there, and the shell waits forever.
+
 Losing or retiring the primary PC
 ---------------------------------
 
@@ -257,13 +261,15 @@ def bucket_script(buckets: dict[str, str], pins: dict[str, str] | None = None) -
     """`weed shell` input creating each bucket and setting its placement.
 
     `pins` maps a bucket to the Tailscale IP of the one node its new volumes go to.
-    `fs.configure` replaces a prefix's whole rule, so an unpinned bucket's rule is written
-    without `-dataNode` and a pin removed from `pins` is removed from the pool too.
+    `fs.configure` *merges* into a prefix's existing rule, and a flag left empty keeps the
+    old value: a rule written without `-dataNode` keeps a removed pin's node. So each rule
+    is deleted first, and a pin removed from `pins` is removed from the pool too.
     """
     pins = pins or {}
     lines = []
     for name, replication in buckets.items():
         lines.append(f"s3.bucket.create -name {name}")
+        lines.append(f"fs.configure -locationPrefix=/buckets/{name}/ -delete -apply")
         rule = f"fs.configure -locationPrefix=/buckets/{name}/ -replication={replication}"
         if name in pins:
             rule += f" -dataNode={pins[name]}:{VOLUME_PORT}"
@@ -654,6 +660,16 @@ def _shell(node: Node, home: Path, script: str, timeout: float = 120) -> None:
         raise RuntimeError(out.stderr.strip() or "weed shell reported an error (above)")
 
 
+def shell_script(commands: list[str]) -> str:
+    """`weed shell` input running each command, then `exit` so it never waits on EOF."""
+    return "\n".join([*commands, "exit"]) + "\n"
+
+
+def shell(commands: list[str], home: Path = HOME, timeout: float = 600) -> None:
+    """Run `commands` in `weed shell` against the primary, printing what it says."""
+    _shell(_read_node(home), home, shell_script(commands), timeout=timeout)
+
+
 def _wait_for_filer(node: Node, timeout_s: float = 180) -> None:
     """Block until the filer on `node` answers HTTP at all; it starts after the master."""
     deadline = time.monotonic() + timeout_s
@@ -1002,6 +1018,8 @@ def main(argv: list[str] | None = None) -> int:
     p_point.add_argument("--to", help="the primary's Tailscale IP (default: node.json's)")
     p_point.add_argument("--root", help="where the consumer checkouts are")
     p_point.add_argument("--apply", action="store_true", help="write; without it, a dry run")
+    p_shell = sub.add_parser("shell", help="run weed shell lines against the primary")
+    p_shell.add_argument("commands", nargs="+", help='one line each, e.g. "volume.list"')
     for name in ("credentials", "backup-meta", "run", "stop"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
@@ -1011,6 +1029,7 @@ def main(argv: list[str] | None = None) -> int:
         "firewall": lambda: firewall(HOME),
         "status": lambda: status(args.primary, HOME),
         "configure-buckets": lambda: configure_buckets(args.pin, HOME, args.replication),
+        "shell": lambda: shell(args.commands, HOME),
         "credentials": lambda: credentials(HOME),
         "backup-meta": lambda: print(backup_meta(HOME)),
         "promote": lambda: promote(HOME, Path(args.root) if args.root else CONSUMER_ROOT),
