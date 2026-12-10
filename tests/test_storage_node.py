@@ -120,19 +120,35 @@ def test_bucket_script_creates_then_places_each_bucket():
     script = sn.bucket_script({"a": "001", "b": "000"}).splitlines()
     assert script == [
         "s3.bucket.create -name a",
+        "fs.configure -locationPrefix=/buckets/a/ -delete -apply",
         "fs.configure -locationPrefix=/buckets/a/ -replication=001 -apply",
         "s3.bucket.create -name b",
+        "fs.configure -locationPrefix=/buckets/b/ -delete -apply",
         "fs.configure -locationPrefix=/buckets/b/ -replication=000 -apply",
     ]
 
 
 def test_bucket_script_pins_only_the_named_bucket_to_its_node():
     script = sn.bucket_script({"a": "001", "b": "000"}, {"b": "100.1.2.3"}).splitlines()
-    assert script[1] == "fs.configure -locationPrefix=/buckets/a/ -replication=001 -apply"
-    assert script[3] == (
+    assert script[2] == "fs.configure -locationPrefix=/buckets/a/ -replication=001 -apply"
+    assert script[5] == (
         "fs.configure -locationPrefix=/buckets/b/ -replication=000 "
         f"-dataNode=100.1.2.3:{sn.VOLUME_PORT} -apply"
     )
+
+
+def test_bucket_script_deletes_each_rule_before_writing_it():
+    """fs.configure merges into an existing rule, and an empty flag keeps the old value.
+
+    So a rule written without `-dataNode` kept a removed pin's node: after `promote`
+    dropped the `raw-dumps` pin, `configure-buckets` left the rule naming the old primary.
+    """
+    script = sn.bucket_script({"raw-dumps": "000"}).splitlines()
+    delete = "fs.configure -locationPrefix=/buckets/raw-dumps/ -delete -apply"
+    assert delete in script
+    rule = next(i for i, line in enumerate(script) if "-replication=" in line)
+    assert script.index(delete) < rule
+    assert "-dataNode" not in script[rule]
 
 
 def test_pins_are_added_replaced_and_removed():
@@ -477,7 +493,7 @@ def test_configure_buckets_feeds_the_bucket_script_to_weed_shell(tmp_path, monke
 
 
 def test_configure_buckets_keeps_a_pin_across_re_runs(tmp_path, monkeypatch):
-    """fs.configure replaces a rule whole, so a re-run that forgot the pin would undo it."""
+    """Each rule is deleted and rewritten, so a re-run that forgot the pin would undo it."""
     calls = _Calls()
     monkeypatch.setattr(sn.subprocess, "run", calls)
     home = _home(tmp_path, PRIMARY)
@@ -488,6 +504,33 @@ def test_configure_buckets_keeps_a_pin_across_re_runs(tmp_path, monkeypatch):
     assert json.loads((home / "pins.json").read_text(encoding="utf-8")) == {
         "raw-dumps": "100.100.229.119"
     }
+
+
+def test_shell_script_ends_on_exit_so_it_never_waits_for_eof():
+    expected = "volume.list\nfs.configure\nexit\n"
+    assert sn.shell_script(["volume.list", "fs.configure"]) == expected
+
+
+def test_shell_command_feeds_its_lines_to_the_primarys_weed_shell(tmp_path, monkeypatch):
+    calls = _Calls(stdout="ok\n")
+    monkeypatch.setattr(sn.subprocess, "run", calls)
+    monkeypatch.setattr(sn, "HOME", _home(tmp_path, VOLUME))
+    assert sn.main(["shell", "volume.list"]) == 0
+    assert calls.argv == [sn.shell_args(VOLUME, tmp_path)]
+    assert calls.inputs == ["volume.list\nexit\n"]
+
+
+def test_shell_raises_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="error: rpc error\n"))
+    with pytest.raises(RuntimeError):
+        sn.shell(["volume.list"], _home(tmp_path, PRIMARY))
+
+
+def test_shell_command_fails_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="error: rpc error\n"))
+    monkeypatch.setattr(sn, "HOME", _home(tmp_path, PRIMARY))
+    monkeypatch.setattr(sn, "LOG_FILE", tmp_path / "storage-node.log")
+    assert sn.main(["shell", "volume.list"]) == 1
 
 
 def test_configure_buckets_raises_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
