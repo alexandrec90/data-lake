@@ -533,6 +533,66 @@ def test_shell_command_fails_when_weed_shell_reports_an_error(tmp_path, monkeypa
     assert sn.main(["shell", "volume.list"]) == 1
 
 
+# What `volume.fsck -findMissingChunksInFiler` printed on the pool on 2026-12-10, cut down:
+# a lost entry is named once per volume server that was checked.
+FSCK_OUTPUT = """\
+total 13773 directories, 14012 files
+checking directory /buckets/data-lake/_catalog
+find missing file chunks in dataNodeId 100.100.229.119:8080 volume 16 ...
+/buckets/data-lake/_catalog/social_scraper_polymarket_markets.json
+find missing file chunks in dataNodeId 100.76.121.58:8080 volume 16 ...
+/buckets/data-lake/_catalog/social_scraper_polymarket_markets.json
+find missing file chunks in dataNodeId 100.76.121.58:8080 volume 15 ...
+/buckets/data-lake/social_scraper/polymarket_markets/platform=polymarket/dt=2026-11-05/part.parquet
+"""
+
+
+def test_lost_entries_are_the_bare_paths_fsck_prints_once_each():
+    assert sn.lost_entries(FSCK_OUTPUT) == [
+        "/buckets/data-lake/_catalog/social_scraper_polymarket_markets.json",
+        "/buckets/data-lake/social_scraper/polymarket_markets/platform=polymarket/dt=2026-11-05/part.parquet",
+    ]
+
+
+def test_a_clean_fsck_names_no_entry():
+    clean = "total 3 directories, 9 files\nchecking directory /buckets/data-lake\n"
+    assert sn.lost_entries(clean) == []
+    assert sn.lost_entries("") == []
+
+
+def test_fsck_runs_the_read_only_check_under_the_shell_lock(tmp_path, monkeypatch):
+    calls = _Calls(stdout=FSCK_OUTPUT)
+    monkeypatch.setattr(sn.subprocess, "run", calls)
+    lost = sn.fsck(_home(tmp_path, PRIMARY))
+    assert len(lost) == 2
+    assert calls.argv == [sn.shell_args(PRIMARY, tmp_path)]
+    assert calls.inputs == ["lock\nvolume.fsck -findMissingChunksInFiler\nunlock\nexit\n"]
+    assert "-really" not in calls.inputs[0]
+
+
+def test_fsck_command_fails_naming_each_lost_entry(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout=FSCK_OUTPUT))
+    monkeypatch.setattr(sn, "HOME", _home(tmp_path, PRIMARY))
+    monkeypatch.setattr(sn, "LOG_FILE", tmp_path / "storage-node.log")
+    assert sn.main(["fsck"]) == 1
+    assert "social_scraper_polymarket_markets.json" in capsys.readouterr().out
+
+
+def test_fsck_command_passes_on_a_clean_pool(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="total 3 directories, 9 files\n"))
+    monkeypatch.setattr(sn, "HOME", _home(tmp_path, PRIMARY))
+    assert sn.main(["fsck"]) == 0
+    sn.report_fsck(tmp_path)
+    assert "every filer entry's chunks" in capsys.readouterr().out
+
+
+def test_fsck_raises_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
+    stdout = 'error: need to run "lock" first to continue\n'
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout=stdout))
+    with pytest.raises(RuntimeError):
+        sn.fsck(_home(tmp_path, PRIMARY))
+
+
 def test_configure_buckets_raises_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="error: rpc error\n"))
     with pytest.raises(RuntimeError):
