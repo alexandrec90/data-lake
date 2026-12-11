@@ -10,6 +10,7 @@ next prompt on a spent branch to warn.
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
 import subprocess
 import sys
@@ -469,6 +470,69 @@ def _fix(explicit: list[str]) -> int:
     return code
 
 
+def ruff_counts(runner=subprocess.run) -> dict[str, int] | None:
+    """`{file: ruff findings}` over the whole tree; None when ruff cannot say.
+
+    `--exit-zero`, so a finding is data here, not a failure: `tidy` only compares two of
+    these, and a tree with no ruff installed is one it cannot judge, not one to stop on.
+    """
+    try:
+        done = runner(
+            [
+                sys.executable,
+                "-m",
+                "ruff",
+                "check",
+                ".",
+                "--no-fix",
+                "--exit-zero",
+                "--output-format=json",
+            ],
+            cwd=REPO_ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        found = json.loads(getattr(done, "stdout", None) or "null")
+    except (OSError, ValueError):
+        return None
+    if getattr(done, "returncode", 1) != 0 or not isinstance(found, list):
+        return None
+    counts: dict[str, int] = {}
+    for finding in found:
+        name = finding.get("filename") if isinstance(finding, dict) else None
+        if isinstance(name, str):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def restore_worsened(
+    before: dict[str, int] | None, after: dict[str, int] | None, runner=subprocess.run
+) -> list[str]:
+    """Put back, as merged, every file the fixers left with more ruff findings than it had.
+
+    `ruff format` splits an over-long `subprocess.run(...)  # noqa: S603` and strands the
+    `noqa` on the closing line, so the tidy pushed six S603 findings to tvshell's `main`
+    on code nobody wrote (fbc2f871). Such a file is left unformatted instead: the gate's
+    format check then names the merged commit's own file, which is the fixer's to
+    format with its `noqa` where ruff reads it. One line per file put back.
+    """
+    if before is None or after is None:
+        return []
+    worse = sorted(name for name, count in after.items() if count > before.get(name, 0))
+    if not worse:
+        return []
+    try:
+        runner(["git", "checkout", "--", *worse], cwd=REPO_ROOT, check=False)
+    except OSError as exc:
+        return [f"could not put back {len(worse)} file(s) the fixers made fail ruff: {exc}"]
+    return [
+        f"left {name} as merged: tidying it gave ruff {after[name] - before.get(name, 0)} "
+        "new finding(s), a moved `# noqa` most often"
+        for name in worse
+    ]
+
+
 def tidy(runner=subprocess.run) -> int:
     """`--fix`'s rewrites over the whole tree, with no opinion on what the checks say.
 
@@ -476,7 +540,9 @@ def tidy(runner=subprocess.run) -> int:
     formats a change. Everything that rewrites a file: the commit-stage fixers, a covered
     baseline line, the Codex mirror. A check that fails is not this step's to report: the
     gate started after it says so, and stopping here would leave the rest untidied, which
-    is why the mirror does not wait for a quiet commit stage the way `--fix` does.
+    is why the mirror does not wait for a quiet commit stage the way `--fix` does. The
+    one opinion it holds is ruff's count per file: a rewrite that raises it is not tidying,
+    and `restore_worsened` puts that file back.
     """
     _, dropped = drop_covered_baseline([])
     if dropped:
@@ -485,6 +551,7 @@ def tidy(runner=subprocess.run) -> int:
     if command is None:
         print("ship: pre-commit was not found; provision first.", file=sys.stderr)
         return EXIT_FIXERS_FAILED
+    before = ruff_counts(runner)
     # Twice for the reason `run_fixers` is: a fixer's own rewrite can give the next fixer
     # something to do, and nothing here may leave a tree the next run would change.
     for _attempt in (1, 2):
@@ -493,6 +560,8 @@ def tidy(runner=subprocess.run) -> int:
         except OSError as exc:
             print(f"ship: could not run pre-commit: {exc}", file=sys.stderr)
             return EXIT_FIXERS_FAILED
+    for line in restore_worsened(before, ruff_counts(runner), runner):
+        print(f"ship: {line}", file=sys.stderr)
     if mirrored := mirror_codex_skills():
         print(f"ship: {mirrored}")
     return EXIT_OK
