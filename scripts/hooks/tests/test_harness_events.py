@@ -619,10 +619,29 @@ class TestCutOff:
             held.set()
 
     def test_cut_off_needs_both_halves(self):
-        said = "Could not resolve host: github.com"
+        said = "Could not resolve host: pypi.org"
         assert events.cut_off(said, lookup=_refused)
         assert not events.cut_off(said, lookup=_answered), "a network: a real defect"
         assert not events.cut_off("exit 2: boom", lookup=_refused), "offline, failing otherwise"
+
+    def test_go_and_dockers_no_such_host_is_a_lookup_that_failed(self):
+        """78bab25a: Docker's build said only `lookup registry-1.docker.io: no such host`."""
+        said = "dial tcp: lookup registry-1.docker.io: no such host"
+        assert events.says_unresolved(said)
+        assert events.cut_off(said, lookup=_refused)
+
+    def test_github_itself_not_resolving_is_offline_whatever_the_probe_says_after(self):
+        """549bac9e: the DNS answered again by the time the job ended, and the run was filed."""
+        said = (
+            "fatal: unable to access 'https://github.com/o/data-lake.git/': "
+            "Could not resolve host: github.com"
+        )
+
+        def never(host, port):
+            raise AssertionError("probed")
+
+        assert events.cut_off(said, lookup=never)
+        assert events.cut_off(said, lookup=_answered)
 
     def test_cut_off_asks_nothing_of_a_failure_that_names_no_lookup(self):
         def never(host, port):

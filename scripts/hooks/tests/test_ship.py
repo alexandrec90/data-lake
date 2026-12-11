@@ -1,5 +1,7 @@
 """Unit tests for the deterministic mechanics behind /ship."""
 
+import json
+import subprocess
 import sys
 import types
 
@@ -621,8 +623,79 @@ def test_tidy_runs_the_fixers_over_every_file_and_mirrors(monkeypatch, capsys):
     monkeypatch.setattr(ship, "pre_commit_command", lambda root: ["pre-commit"])
     monkeypatch.setattr(ship, "mirror_codex_skills", lambda: "re-mirrored 1 file(s)")
     assert ship.tidy(lambda argv, **_: ran.append(argv)) == ship.EXIT_OK
-    assert ran == [["pre-commit", "run", "--all-files"]] * 2
+    assert [argv for argv in ran if argv[0] == "pre-commit"] == [
+        ["pre-commit", "run", "--all-files"]
+    ] * 2
     assert "re-mirrored" in capsys.readouterr().out
+
+
+class _Ruff:
+    """A runner whose `ruff check` answers each call's findings in turn; the rest kept."""
+
+    def __init__(self, *answers: str) -> None:
+        self.answers = list(answers)
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv, **_):
+        self.calls.append(list(argv))
+        if "ruff" in argv:
+            return subprocess.CompletedProcess(argv, 0, self.answers.pop(0), "")
+        return _Result(0)
+
+
+def _findings(*names: str) -> str:
+    return json.dumps([{"filename": name, "code": "S603"} for name in names])
+
+
+def test_tidy_puts_back_a_file_its_formatting_made_fail_ruff(monkeypatch, capsys):
+    """fbc2f871: `ruff format` stranded each `# noqa: S603` on a closing line, and the
+    tidy pushed six findings to tvshell's `main` on code nobody wrote."""
+    monkeypatch.setattr(ship, "pre_commit_command", lambda root: ["pre-commit"])
+    monkeypatch.setattr(ship, "mirror_codex_skills", lambda: "")
+    run = _Ruff(_findings("a.py"), _findings("a.py", "b.py", "b.py"))
+    assert ship.tidy(run) == ship.EXIT_OK
+    assert ["git", "checkout", "--", "b.py"] in run.calls
+    assert "left b.py as merged: tidying it gave ruff 2 new finding(s)" in capsys.readouterr().err
+
+
+def test_tidy_puts_back_nothing_when_ruff_found_no_more():
+    run = _Ruff()
+    assert ship.restore_worsened({"a.py": 2}, {"a.py": 1}, run) == []
+    assert ship.restore_worsened(None, {"a.py": 3}, run) == []
+    assert ship.restore_worsened({}, None, run) == []
+    assert run.calls == []
+
+
+def test_restore_worsened_says_when_git_cannot_put_a_file_back():
+    def broken(argv, **_):
+        raise OSError("no git")
+
+    lines = ship.restore_worsened({}, {"a.py": 1}, broken)
+    assert lines == ["could not put back 1 file(s) the fixers made fail ruff: no git"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "counts"),
+    [
+        (
+            subprocess.CompletedProcess([], 0, _findings("a.py", "a.py", "b.py"), ""),
+            {"a.py": 2, "b.py": 1},
+        ),
+        (subprocess.CompletedProcess([], 0, "[]", ""), {}),
+        (subprocess.CompletedProcess([], 2, "", "ruff: no such option"), None),
+        (subprocess.CompletedProcess([], 0, "not json", ""), None),
+        (subprocess.CompletedProcess([], 0, '{"a": 1}', ""), None),
+    ],
+)
+def test_ruff_counts_reads_findings_per_file_or_says_it_cannot(answer, counts):
+    assert ship.ruff_counts(lambda argv, **_: answer) == counts
+
+
+def test_ruff_counts_without_ruff_is_none():
+    def missing(argv, **_):
+        raise OSError("no python")
+
+    assert ship.ruff_counts(missing) is None
 
 
 def test_tidy_mirrors_even_when_a_check_failed(monkeypatch):

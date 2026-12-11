@@ -1064,10 +1064,24 @@ def test_a_lookup_failing_while_github_resolves_is_still_filed(tmp_path, monkeyp
     ledger = _ledger(tmp_path, monkeypatch)
     events = load_module("scripts/hooks/harness_events.py")
     monkeypatch.setattr(events, "resolves", lambda **_: True)
-    failure = lw.Failure("Reconcile", ["python", "worktree.py"], 1, "logs/x.log", _UNRESOLVED)
+    said = "fatal: unable to access 'https://git.example/o/r.git/': Could not resolve host: x"
+    failure = lw.Failure("Reconcile", ["python", "worktree.py"], 1, "logs/x.log", said)
     lw.record_failure(failure, tmp_path)
     [fields] = _fields(ledger)
     assert fields["event"] == lw.FAILED_EVENT
+
+
+def test_github_not_resolving_is_kept_off_the_backlog_once_the_network_is_back(
+    tmp_path, monkeypatch
+):
+    """549bac9e: desktop-b9fc8vp's DNS answered again by the time the job ended."""
+    ledger = _ledger(tmp_path, monkeypatch)
+    events = load_module("scripts/hooks/harness_events.py")
+    monkeypatch.setattr(events, "resolves", lambda **_: True)
+    failure = lw.Failure("Reconcile", ["python", "worktree.py"], 1, "logs/x.log", _UNRESOLVED)
+    lw.record_failure(failure, tmp_path)
+    [fields] = _fields(ledger)
+    assert fields["event"] == lw.OFFLINE_EVENT
 
 
 def test_a_failure_records_when_its_run_began_beside_when_it_ended(tmp_path, monkeypatch):
