@@ -23,10 +23,11 @@ A session does **not**:
   `.venv` to run it. Running something *outside* the change to learn how it behaves is
   research, and allowed.
 
-Write the tests the change needs, and stop there. Every check runs after you stop, in CI
-and the scheduled jobs; a red one comes back to a fresh session with the failures named.
-That fresh session is a fixer, and running the checks is its job, not yours.
+Write the tests the change needs, and stop there. CI and the scheduled jobs run every
+check after you stop, and a red one goes to a fresh fixer session, failures named.
 
 **Fixer sessions are exempt:** one the fix pass dispatched, as its prompt's first
 sentence says, follows that prompt and [`.claude/fixer.md`](../fixer.md), tests and
 provisioning included.
+
+A fix the owner asks for starts with `checks/<id>.toml` (`.claude/rules/local-e2e.md`).
