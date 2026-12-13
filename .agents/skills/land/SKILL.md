@@ -25,7 +25,9 @@ the merge.
 2. Write the message. The title is the commit subject: imperative, about the change,
    under seventy characters. The body says *why*, in Markdown, identifiers in
    backticks. It is the PR description and the only changelog anyone gets, so write it
-   for a reader who did not watch the work. Write the body to `logs/land-body.md` with
+   for a reader who did not watch the work. Say what the person will see change: once
+   every tier passes, a QA session checks that against the real machine (devkit's
+   `scripts/robo_qa.py`). Write the body to `logs/land-body.md` with
    the Write tool (`logs/` is ignored, so it is never committed).
    - Only when the arguments above are `hold`: end the body with `Hold: yes` standing
      alone on its own line. The PR then waits for the person. Never add it on your own
