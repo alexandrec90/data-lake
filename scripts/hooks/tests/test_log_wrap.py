@@ -1084,6 +1084,43 @@ def test_github_not_resolving_is_kept_off_the_backlog_once_the_network_is_back(
     assert fields["event"] == lw.OFFLINE_EVENT
 
 
+_OFF_PATH = (
+    "FileNotFoundError: [WinError 2] The system cannot find the file specified\n"
+    "sweep.ProgramMissing: [Errno 2] 'git' could not be started: it is not on PATH: 'git'"
+)
+
+
+def test_a_program_back_on_path_is_kept_off_the_backlog(tmp_path, monkeypatch):
+    """8b05784f: Scheduled: Ship started inside the window a nightly Git upgrade held
+    `git` off PATH, and its crash was filed for a session with nothing to fix."""
+    ledger = _ledger(tmp_path, monkeypatch)
+    monkeypatch.setattr(lw.shutil, "which", lambda program: f"C:/bin/{program}.exe")
+    failure = lw.Failure("Ship", ["python", "ship-pass.py"], 1, "logs/x.log", _OFF_PATH)
+    lw.record_failure(failure, tmp_path)
+    [fields] = _fields(ledger)
+    assert fields["event"] == lw.UNSTARTED_EVENT, "kept, under its own event"
+
+
+def test_a_program_still_off_path_is_filed(tmp_path, monkeypatch):
+    ledger = _ledger(tmp_path, monkeypatch)
+    monkeypatch.setattr(lw.shutil, "which", lambda _program: None)
+    failure = lw.Failure("Ship", ["python", "ship-pass.py"], 1, "logs/x.log", _OFF_PATH)
+    lw.record_failure(failure, tmp_path)
+    [fields] = _fields(ledger)
+    assert fields["event"] == lw.FAILED_EVENT
+
+
+def test_back_on_path_needs_every_named_program_back():
+    said = "'git' could not be started: it is not on PATH\n'gh' could not be started: it is not on PATH"
+    assert lw.back_on_path(said, lambda p: "x" if p == "git" else None) is False
+    assert lw.back_on_path(said, lambda _p: "x") is True
+
+
+def test_back_on_path_is_false_for_any_other_failure():
+    assert lw.back_on_path("FileNotFoundError: [WinError 2] x", lambda _p: "x") is False
+    assert lw.back_on_path("", lambda _p: "x") is False
+
+
 def test_a_failure_records_when_its_run_began_beside_when_it_ended(tmp_path, monkeypatch):
     """1fad5675: a scrape begun at 04:00Z failed at 04:13Z on code from before the fix that
     merged at 04:04Z. Dated only by when it was filed, it read as a fix that did not hold;
