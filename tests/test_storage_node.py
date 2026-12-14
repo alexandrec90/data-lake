@@ -31,6 +31,7 @@ VOLUME = sn.Node(role="volume", ip="100.100.229.119", primary="100.76.121.58")
 
 _REAL_END_ORPHANS = sn._end_orphans
 _REAL_END_SUPERVISORS = sn._end_supervisors
+_REAL_FIREWALL_ADMITS = sn._firewall_admits
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +42,8 @@ def orphans_ended(monkeypatch) -> list[bool]:
     monkeypatch.setattr(sn, "_end_orphans", lambda: ended.append(True))
     # The same for the supervisors: `stop` ends the one this PC's pool runs under.
     monkeypatch.setattr(sn, "_end_supervisors", lambda home: None)
+    # And the firewall query install makes, which would otherwise read this PC's rules.
+    monkeypatch.setattr(sn, "_firewall_admits", lambda weed: True)
     return ended
 
 
@@ -439,6 +442,41 @@ def test_ending_supervisors_matches_only_the_deployed_script_under_pythonw(tmp_p
     assert "Stop-Process" in argv[3]
     # A quote in the path is doubled, so the PowerShell string stays one string.
     assert f"'*{str(home / sn.SCRIPT_NAME).replace(chr(39), chr(39) * 2)}* run*'" in argv[3]
+
+
+@pytest.mark.parametrize("admitted", [True, False])
+def test_install_names_the_firewall_step_only_when_the_rule_is_missing(
+    tmp_path, monkeypatch, capsys, admitted
+):
+    """2026-12-14: a re-install printed "one admin step remains" on a PC whose rule
+    already admitted the same weed.exe, and sent a fixer looking for an elevated step."""
+    monkeypatch.setattr(sn, "_tailscale_ip", lambda: VOLUME.ip)
+    monkeypatch.setattr(sn, "_download", lambda home: home / "weed.exe")
+    monkeypatch.setattr(sn.subprocess, "run", _Calls())
+    asked: list[Path] = []
+    monkeypatch.setattr(sn, "_firewall_admits", lambda weed: asked.append(weed) or admitted)
+    sn.install("volume", VOLUME.primary, tmp_path)
+    assert asked == [tmp_path / "weed.exe"]
+    assert ("one admin step remains" in capsys.readouterr().out) is not admitted
+
+
+def test_firewall_admits_matches_the_rules_program_case_blind(monkeypatch):
+    weed = Path("C:/Users/x/AppData/Local/seaweedfs/4.48/weed.exe")
+    calls = _Calls(stdout=f"\r\n{str(weed).upper()}\r\n")
+    monkeypatch.setattr(sn.subprocess, "run", calls)
+    assert _REAL_FIREWALL_ADMITS(weed)
+    [argv] = calls.argv
+    assert argv[:3] == ["powershell", "-NoProfile", "-Command"]
+    assert f"-DisplayName '{sn.TASK_NAME}'" in argv[3]
+
+
+def test_firewall_admits_nothing_without_a_rule_for_this_weed(monkeypatch):
+    weed = Path("C:/s/4.48/weed.exe")
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout=""))
+    assert not _REAL_FIREWALL_ADMITS(weed)
+    # A rule left for an older release's binary does not admit the new one.
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="C:\\s\\4.47\\weed.exe\n"))
+    assert not _REAL_FIREWALL_ADMITS(weed)
 
 
 def test_install_reports_another_registration_failure_with_its_stderr(tmp_path, monkeypatch):

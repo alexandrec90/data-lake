@@ -434,6 +434,21 @@ def firewall_script(weed: Path) -> str:
     )
 
 
+def _firewall_admits(weed: Path) -> bool:
+    """Whether this PC's firewall rule already admits `weed` -- readable unelevated, so
+    install names the elevated step only on a PC that still needs it."""
+    command = (
+        f"Get-NetFirewallRule -DisplayName '{TASK_NAME}' -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Enabled -eq 'True' } | Get-NetFirewallApplicationFilter | "
+        "ForEach-Object { $_.Program }"
+    )
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True
+    )
+    programs = {line.strip().lower() for line in result.stdout.splitlines() if line.strip()}
+    return str(weed).lower() in programs
+
+
 def task_script(pythonw: Path, script: Path) -> str:
     """PowerShell registering the task that starts the supervisor, hidden: at logon, and
     again whenever a shutdown that already ended it is called off."""
@@ -645,7 +660,8 @@ def install(role: str, primary: str | None, home: Path = HOME) -> Node:
     stop(home)
     subprocess.run(["schtasks", "/Run", "/TN", TASK_NAME], check=True, capture_output=True)
     print(f"{role} node on {ip}: weed {VERSION} at {weed}, logon task '{TASK_NAME}' started")
-    print(f"one admin step remains on this PC -- run: python {Path(__file__)} firewall")
+    if not _firewall_admits(weed):
+        print(f"one admin step remains on this PC -- run: python {Path(__file__)} firewall")
     return node
 
 
