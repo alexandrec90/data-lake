@@ -45,6 +45,8 @@ place they are aggregated, triaged and fixed together. **Bar one a machine witho
 caused** (`harness_events.cut_off`): it is kept as `OFFLINE_EVENT`, off the backlog,
 since no session can act on it and the job's next run on a network files the rest.
 **And bar one a sign-out or shutdown ended** (`SESSION_ENDED`), kept as `ENDED_EVENT`.
+**And bar one whose program was off PATH and is back** (`back_on_path`), kept as
+`UNSTARTED_EVENT`.
 
 **And the event needs evidence still on disk when it is triaged**, which is the half
 that was missing. The ledger entry survived; the file it pointed at did not. `Scheduled:
@@ -82,9 +84,11 @@ import functools
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
@@ -107,6 +111,15 @@ OFFLINE_EVENT = "scheduled-job-offline"
 # that way by its own child or a closed console, so it stays a failure.
 ENDED_EVENT = "scheduled-job-ended"
 SESSION_ENDED = 0x40010004
+# The same again, for a run that failed because a program it starts was off PATH and is
+# back by the time it ended: the elevated worker's nightly `winget upgrade Git.Git`
+# takes `git` off PATH for minutes, and the Ship job that started inside that window on
+# 2026-12-14 filed `ProgramMissing: 'git' could not be started` for triage (8b05784f),
+# with nothing on disk for a session to fix. `fix_findings.present` drops the fix pass's
+# own finding the same way. A program still missing when the run ends is filed.
+UNSTARTED_EVENT = "scheduled-job-unstarted"
+# `sweep.ProgramMissing`'s own words, quoted program and all.
+OFF_PATH = re.compile(r"'([^'\r\n]+)' could not be started: it is not on PATH")
 
 # Suffix of the kept copy an unattended failure leaves beside its per-run artifact, and
 # the path the ledger event names. See the docstring: the event outlives the artifact,
@@ -887,6 +900,8 @@ def record_failure(failure: Failure, root: Path | None = None) -> None:
         event = ENDED_EVENT
     elif offline is not None and offline(failure.output):
         event = OFFLINE_EVENT
+    elif back_on_path(failure.output):
+        event = UNSTARTED_EVENT
     harness_events.record(
         event,
         (
@@ -902,6 +917,15 @@ def record_failure(failure: Failure, root: Path | None = None) -> None:
         ),
         root=root,
     )
+
+
+def back_on_path(output: str, which: Callable[[str], str | None] | None = None) -> bool:
+    """Whether `output` says a program could not be started for being off PATH
+    (`OFF_PATH`), and every program it names resolves again now (`UNSTARTED_EVENT`).
+    `which` is `shutil.which` when None, looked up at the call."""
+    which = which or shutil.which
+    missing = set(OFF_PATH.findall(output))
+    return bool(missing) and all(which(program) is not None for program in missing)
 
 
 def started_stamp(started: float) -> str:

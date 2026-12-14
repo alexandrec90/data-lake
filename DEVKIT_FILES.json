@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.129",
+  "devkit_tag": "v0.11.130",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "fd35a14b7d6ab089d1f2afbd5b367e427d590415592fa2b6ab3306ba5bc2277c",
@@ -56,7 +56,7 @@
     "scripts/hooks/tests/test_land.py": "cd12184d6de5adc8ff0916854dafc7acbee9cead2bc9bd6c34cbe0487479a893",
     "scripts/hooks/tests/test_land_check.py": "d1da119cf173e365fd2cfeab267c9aaa893630ab06a9fe476149a2211a8f42e6",
     "scripts/hooks/tests/test_lint_fix.py": "deb89c25df49464aacf13e128ca82e01e1f0aa50fa50d46eb186caf7e0343ae9",
-    "scripts/hooks/tests/test_log_wrap.py": "5ffcd0684f48443b2a4ffe5ee6638e603c6fc84282d8c34a1b5a5801fb51215c",
+    "scripts/hooks/tests/test_log_wrap.py": "8c6cfb2057a24c44d3c9c33a34c239c16ebc7aa42914893e2e738f5e87da3b97",
     "scripts/hooks/tests/test_merge_dependabot_prs.py": "f155529fac0052e4d48e341e27df7484b04fb5c4cec5ecbf363820d1a92f7510",
     "scripts/hooks/tests/test_project_dependabot.py": "2cfb053b7eef00023f981f44c0b5a97252ca803fe6626ba613659fb1972980fa",
     "scripts/hooks/tests/test_project_settings.py": "0cb3ba7d02be8dcd14f5cd901d0b02f4779fb10f5c9c65d3ca5d3fcf460c66b7",
@@ -89,7 +89,7 @@
     "scripts/hooks/worktree_tiers.py": "018a31b30817200f98bf7bf22f54327d31bf3b3ad181629f548367c71c00d27f",
     "scripts/land.py": "7e4b0b5d3ec05170f40d37c959ddd1af1d294a6ace93366bb1160d150e4d820a",
     "scripts/land_check.py": "5a26a3c20f89ec9b231c02c1572ac0be805525bf15753f83c45b08fa180bd29e",
-    "scripts/log-wrap.py": "21d19ddfa330eb0a05c7051127522f2eda9c1ca18130dc6963a53278ead2eec1",
+    "scripts/log-wrap.py": "6e6dd50d61a1a59b2261e3c27dc613b3b7763094821ca837bf9869b6cbc0be41",
     "scripts/merge-dependabot-prs.py": "96b4c1e5fe16f9bc46ea6ef321082ebca06b5a31ea10886c2ecffd15a417084b",
     "scripts/project_dependabot.py": "1e9ef22a1ddafd4e00524f8f9d06d72645119a3485ec582f3906c4724f224d11",
     "scripts/project_settings.py": "885908e10a813617ba86f22b58fab003fc6250979eb382b07e9d926a8ccb417a",
