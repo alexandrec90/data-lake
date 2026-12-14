@@ -19,6 +19,9 @@ loaded into every session, and only an unattended one needs this.
    - a body explaining *why*, in Markdown. Name identifiers in backticks. This body is
      the PR description and the only changelog a consumer of this repository gets, so
      write it for the reader who did not watch the work;
+   - when the change fixes, finishes or redoes an earlier PR -- the one whose red you
+     were sent at, say -- what went wrong with it, and `Follows: #N` on a line of its
+     own, so devkit's trail of changes groups the two;
    - only when the person who started the run said this one waits for them:
      `Hold: yes`, standing alone on a line of its own, with nothing else on that line.
      Never add the line on your own judgement, nor because a change looks risky to you.
