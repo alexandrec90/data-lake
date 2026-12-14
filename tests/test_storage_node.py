@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
 import subprocess
 from dataclasses import asdict
 from email.message import Message
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -213,6 +215,40 @@ def test_env_lines_point_consumers_at_the_primary_over_plain_http():
 # --- Windows wiring ---------------------------------------------------------------
 
 
+def test_volume_slots_follow_the_disks_size_never_below_the_floor():
+    """b8d02dce: weed's `-max=0` counted free space, 17 slots for 30 mostly-empty volumes."""
+    gib = 1024**3
+    assert sn.volume_slots(0) == sn.MIN_VOLUME_SLOTS
+    assert sn.volume_slots(140 * gib) == sn.MIN_VOLUME_SLOTS
+    assert sn.volume_slots(2000 * gib) == 2000 * 1024 // sn.VOLUME_SIZE_MB
+
+
+@pytest.mark.parametrize(("node", "flag"), [(PRIMARY, "volume.max"), (VOLUME, "max")])
+def test_every_node_sets_its_slots_from_its_disk(node, flag, monkeypatch):
+    seen: list[Path] = []
+
+    def usage(path):
+        seen.append(Path(path))
+        return SimpleNamespace(total=2000 * 1024**3, used=0, free=0)
+
+    monkeypatch.setattr(sn.shutil, "disk_usage", usage)
+    assert _flag(sn.weed_args(node, HOME), flag) == str(sn.volume_slots(2000 * 1024**3))
+    assert seen == [HOME]
+
+
+def test_disk_total_reads_the_nearest_existing_parent(tmp_path):
+    assert sn._disk_total(tmp_path / "not" / "yet") == shutil.disk_usage(tmp_path).total
+
+
+def test_disk_total_is_zero_when_nothing_can_be_read(monkeypatch):
+    def refuse(path):
+        raise OSError("no such disk")
+
+    monkeypatch.setattr(sn.shutil, "disk_usage", refuse)
+    assert sn._disk_total(HOME) == 0
+    assert _flag(sn.weed_args(VOLUME, HOME), "max") == str(sn.MIN_VOLUME_SLOTS)
+
+
 def test_firewall_rule_admits_the_tailnet_and_only_weed():
     rule = sn.firewall_script(Path("C:/s/weed.exe"))
     assert f"-RemoteAddress {sn.TAILNET}" in rule
@@ -227,6 +263,15 @@ def test_logon_task_runs_the_copied_supervisor_hidden_and_once():
     assert "-AtLogOn" in task
     assert "-MultipleInstances IgnoreNew" in task
     assert "-ExecutionTimeLimit 0" in task
+
+
+def test_the_logon_trigger_names_the_user_by_the_sessions_token():
+    """4470b03d: over SSH a Microsoft-account user's USERDOMAIN is WORKGROUP, and
+    `WORKGROUP\\alexa` maps to no SID, so Register-ScheduledTask refused the install."""
+    task = sn.task_script(Path("C:/py/pythonw.exe"), Path("C:/seaweed/storage-node.py"))
+    assert "USERDOMAIN" not in task
+    assert "$u = [Security.Principal.WindowsIdentity]::GetCurrent().Name" in task
+    assert "-AtLogOn -User $u" in task
 
 
 def test_the_task_restarts_the_supervisor_when_a_shutdown_is_called_off():
@@ -584,6 +629,24 @@ def test_fsck_command_passes_on_a_clean_pool(tmp_path, monkeypatch, capsys):
     assert sn.main(["fsck"]) == 0
     sn.report_fsck(tmp_path)
     assert "every filer entry's chunks" in capsys.readouterr().out
+
+
+def test_prune_empty_deletes_only_volumes_quiet_for_an_hour_under_the_lock(tmp_path, monkeypatch):
+    calls = _Calls()
+    monkeypatch.setattr(sn.subprocess, "run", calls)
+    monkeypatch.setattr(sn, "HOME", _home(tmp_path, PRIMARY))
+    assert sn.main(["prune-empty"]) == 0
+    assert calls.argv == [sn.shell_args(PRIMARY, tmp_path)]
+    assert calls.inputs == ["lock\nvolume.deleteEmpty -quietFor=1h -force\nunlock\nexit\n"]
+
+
+def test_prune_empty_fails_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls(stdout="error: no master\n"))
+    with pytest.raises(RuntimeError):
+        sn.prune_empty(_home(tmp_path, PRIMARY))
+    monkeypatch.setattr(sn, "HOME", tmp_path)
+    monkeypatch.setattr(sn, "LOG_FILE", tmp_path / "storage-node.log")
+    assert sn.main(["prune-empty"]) == 1
 
 
 def test_fsck_raises_when_weed_shell_reports_an_error(tmp_path, monkeypatch):
@@ -1040,11 +1103,58 @@ def test_a_planned_promote_pulls_a_fresh_index_from_the_live_primary(tmp_path, m
         return fresh
 
     monkeypatch.setattr(sn, "backup_meta", backup)
+    grown: list[tuple[str, str]] = []
+
+    def grow(url, timeout=10):
+        # Still a volume node of the old master when the volume is grown here.
+        grown.append((url, json.loads((home / "node.json").read_text(encoding="utf-8"))["role"]))
+        return {"count": 1}
+
+    monkeypatch.setattr(sn, "_get_json", grow)
     sn.promote(home, None)
+    assert grown == [(sn.grow_url(PRIMARY.ip, VOLUME.ip), "volume")]
     assert calls.inputs[0] == sn.meta_load_script(fresh)
     out = capsys.readouterr()
     assert "Keys written after" not in out.err
+    assert "may reuse an id" not in out.err
     assert f"demote --primary {VOLUME.ip}" in out.out
+    assert "prune-empty" in out.out
+
+
+def test_grow_url_has_the_old_master_grow_one_empty_volume_on_this_node():
+    """00fc65a7: the new master numbers past the ids the volume carries."""
+    url = sn.grow_url(PRIMARY.ip, VOLUME.ip)
+    assert url.startswith(f"http://{PRIMARY.ip}:{sn.MASTER_PORT}/vol/grow?")
+    query = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
+    assert query == {
+        "count": "1",
+        "collection": sn.HANDOVER_COLLECTION,
+        "replication": "000",
+        "dataNode": f"{VOLUME.ip}%3A{sn.VOLUME_PORT}",
+    }
+
+
+@pytest.mark.parametrize("reply", [OSError("refused"), {"error": "no free volume slot"}])
+def test_a_promote_the_old_master_grows_no_volume_for_still_completes_and_warns(
+    tmp_path, monkeypatch, capsys, reply
+):
+    home, _, _, _ = _promotion(tmp_path, monkeypatch, old_up=True)
+    monkeypatch.setattr(sn, "backup_meta", lambda h: next((h / "meta").iterdir()))
+
+    def grow(url, timeout=10):
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(sn, "_get_json", grow)
+    assert sn.promote(home, None) == PROMOTED
+    assert "may reuse an id the old primary still holds" in capsys.readouterr().err
+
+
+def test_a_promote_after_a_sudden_loss_asks_no_master_to_grow(tmp_path, monkeypatch):
+    home, _, _, _ = _promotion(tmp_path, monkeypatch)
+    monkeypatch.setattr(sn, "_get_json", lambda url, timeout=10: pytest.fail(url))
+    assert sn.promote(home, None) == PROMOTED
 
 
 def test_promote_keeps_an_s3_json_copied_over(tmp_path, monkeypatch):
