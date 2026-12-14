@@ -52,7 +52,8 @@ system-wide runtime. That fixes this turn, not the next checkout.
 
 ## Waiting: one backgrounded call, not a poll loop
 
-Here and not in `engineering.md`, because a project session never waits on a gate.
+`engineering.md` says how any session waits; the gate's case is here, because a project
+session never waits on a gate.
 
 ```bash
 gh pr checks <N> --watch --fail-fast      # with run_in_background: true

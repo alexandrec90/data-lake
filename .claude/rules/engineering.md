@@ -54,6 +54,9 @@ Write and Edit decode a backslash-u escape to its character, failing ruff's RUF0
 it `\N{EN DASH}` in source. Edit drops `new_string`'s trailing space but not
 `old_string`'s, turning `x = 1` into `y =1`: end both on a non-space character.
 
+**Wait on anything outside the session in one backgrounded call, never a loop.** Run the
+check with `run_in_background`, or its `until` loop in `Monitor`, and end the turn.
+
 **Issue commands bare; wrapping by reflex is a mistake.** A `grep`, a `python -c`, a test
 run, a `curl`, a heredoc: routing them through a wrapper buys no second bound.
 Bound only a statement whose output grows with the
@@ -67,9 +70,8 @@ Bound only a statement whose output grows with the
 | `python3 scripts/hooks/invoke-capped.py --command "<cmd>"` | keeps a head *and* tail window, preserves the exit code |
 
 The wrapper runs through the platform shell — **`cmd.exe` on Windows** — so heredocs,
-single-quoted paths and escaped alternation do not survive it. For `ls`, `cat` and `find`
-the better answer is usually the Glob, Read and Grep tools, which cost no subprocess and
-page rather than dump. Codex caps shell output itself, so issue commands there directly.
+single-quoted paths and escaped alternation do not survive it. For `ls`, `cat` and `find`,
+use the Glob, Read and Grep tools. Codex caps its own shell output.
 
 **A refusal saying a command is "too complex to verify that it stays inside the
 worktree" or "cannot be shown not to be git" is not a devkit hook** — none is wired. It
@@ -112,7 +114,6 @@ to Python is the shape this clause exists to refuse.
 - **Expose pure importable functions** behind `if __name__ == '__main__'`, so the logic is
   testable without spawning a subprocess, and keep side effects inside `main()`: the suite
   imports these modules.
-- **Every new script ships with its tests in the same change.**
 - **Hook scripts (`scripts/hooks/`) are stdlib only.** They may run before the virtualenv
   is active, so an import of anything installed is a crash in the one context that cannot
   report it well.
