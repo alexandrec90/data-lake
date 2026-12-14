@@ -117,12 +117,17 @@ is still a valid backend.
 
 | Node | Tailscale IP | Runs |
 | --- | --- | --- |
-| DESKTOP-ML5F3PJ | 100.100.229.119 | primary: master, filer, S3 gateway (`:8333`), volume |
-| DESKTOP-B9FC8VP | 100.76.121.58 | volume |
+| DESKTOP-B9FC8VP | 100.76.121.58 | primary: master, filer, S3 gateway (`:8333`), volume |
+| ALEX-PC | 100.68.215.90 | volume |
+| DESKTOP-ML5F3PJ | 100.100.229.119 | volume; off at night |
 
-ML5F3PJ is the primary because it is the one PC the user sits at; the others are reached
-from it over RustDesk, so they may be off for weeks (B9FC8VP was, 2026-11-12 to 12-10,
-with the master on it, and the pool was down the whole time).
+B9FC8VP is the primary since 2026-12-14 because it is the PC that stays on: it signs in
+by itself at boot, and the pool's supervisor is a logon task, so a PC nobody signs in to
+runs no node (B9FC8VP ran none from a reboot on 2026-12-12 until auto-logon was set).
+ML5F3PJ, the desk PC, is switched off at night to save energy, so it holds copies but
+serves nothing anyone needs overnight. It stays a node rather than leaving because a
+node's volume slots are its free disk over the 8 GB volume size, whatever the volumes
+hold, and ALEX-PC's 17 could not take ML5F3PJ's 30.
 
 Consumers read the archive over S3 — `ibkr_trader`'s scheduler container reads
 social-scraper's export from the bucket — so a broken download is a real failure mode:
@@ -130,9 +135,8 @@ social-scraper's export from the bucket — so a broken download is a real failu
 
 Two buckets with different placements: `data-lake` (the archive) keeps **two copies on
 different PCs** (`001`); `raw-dumps` (downloaded source dumps, re-fetchable) keeps one,
-on B9FC8VP: its volumes are there, and the pool's filer config still pins the bucket's new
-volumes to that node, though `pins.json` on the primary is empty since the 2026-12-10
-handover. So while B9FC8VP is off, `raw-dumps` neither reads nor writes. A pin only takes effect once the bucket has no writable volume on any other
+on B9FC8VP: its volumes are there, and `pins.json` on the primary pins the bucket's new
+volumes to that node. So while B9FC8VP is off, `raw-dumps` neither reads nor writes. A pin only takes effect once the bucket has no writable volume on any other
 node: the master hands out an existing volume before it grows one on the pinned node, so
 pinning a bucket that already has volumes elsewhere fails writes as `no writable volumes`
 until the empty ones are deleted.
@@ -141,7 +145,10 @@ What that costs, worth re-reading before assuming the pool is a backup:
 
 - **With two storage PCs, an archive write needs both up.** `001` cannot be placed with
   one node away, so writes to `data-lake` fail — loudly, as an S3 `InternalError` —
-  while either desktop is off. Reads keep working. A third storage PC removes this.
+  while either is off. Reads keep working. The third node is why ML5F3PJ can sleep: the
+  master writes to volumes whose copies are on B9FC8VP and ALEX-PC, growing one there if
+  it must, and every `data-lake` bucket volume ML5F3PJ holds has its other copy on
+  B9FC8VP.
 - **The filer index lives on the primary only.** The volumes hold the bytes on both PCs,
   but the key → chunk mapping is the primary's. Every node's supervisor saves a copy daily
   to its own `%LOCALAPPDATA%/seaweedfs/meta` (a volume node pulls it over the tailnet), so
