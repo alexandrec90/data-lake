@@ -63,6 +63,12 @@ Planned retirement, both PCs up:
                                                    the old primary after its index is read
     new PC:    promote                             pulls a fresh index, so nothing is lost
     old PC:    demote --primary NEW                or uninstall it; its data is all on NEW
+    new PC:    prune-empty                         the old master's empty volumes go
+
+`promote` first has the still-running old master grow one empty volume here, so the new
+master numbers its volumes past every id the old one issued; demote the old PC straight
+after, since a volume its master grows in between can still share an id with a new one.
+`prune-empty` is also the step before evacuating a node: an empty volume needs a slot too.
 
 Sudden loss of the primary:
 
@@ -84,6 +90,7 @@ Subcommands:
     backup-meta                                     save the filer index to this node now
     promote [--root DIR]                            volume node: become the primary
     demote --primary IP                             old primary: rejoin as a volume node
+    prune-empty                                     delete empty volumes, freeing slots
     point-consumers [--to IP] [--root DIR] [--apply]  repoint sibling checkouts' .env
     run                                             the supervisor the logon task starts
     stop                                            stop the supervisor and weed
@@ -106,6 +113,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from collections.abc import Callable, Iterator
@@ -147,6 +155,11 @@ MIN_FREE = "100GiB"
 # Smaller than the 30 GB default so a node's free space is used in finer steps and a
 # vacuum rewrites less at a time.
 VOLUME_SIZE_MB = 8192
+# A volume server's slots bound how many volumes it may hold, empty or full. weed's own
+# `-max=0` derives them from *free* space, so a node with 140 GB free got 17 and could not
+# take 30 mostly-empty volumes in an evacuation (b8d02dce). Slots come from the disk's
+# size instead, never fewer than this; `-minFreeSpace` is what stops the disk filling.
+MIN_VOLUME_SLOTS = 64
 DEFAULT_REPLICATION = "001"
 # What the pool can give: `001` needs two storage nodes, `000` is all one node can hold.
 REPLICATIONS = ("000", "001")
@@ -198,9 +211,25 @@ def demoted(node: Node, primary: str) -> Node:
     return Node(role="volume", ip=node.ip, primary=primary)
 
 
+def volume_slots(disk_total: int) -> int:
+    """The volumes a server on a disk of `disk_total` bytes may hold."""
+    return max(MIN_VOLUME_SLOTS, disk_total // (VOLUME_SIZE_MB * 1024 * 1024))
+
+
+def _disk_total(path: Path) -> int:
+    """The size of the disk `path` is on, or 0 when no part of it exists yet."""
+    for candidate in (path, *path.parents):
+        try:
+            return shutil.disk_usage(candidate).total
+        except OSError:
+            continue
+    return 0
+
+
 def weed_args(node: Node, home: Path) -> list[str]:
     """The `weed` command line for this node, without the executable."""
     data = str(home / "data")
+    slots = volume_slots(_disk_total(home))
     # Logging options are weed's own and precede the command; the 1.8 GB default rotation
     # size would let five of them take 9 GB of the OS drive.
     logging = [f"-logdir={home / 'logs'}", "-alsologtostderr=false", "-log_max_size_mb=100"]
@@ -213,7 +242,7 @@ def weed_args(node: Node, home: Path) -> list[str]:
             f"-mserver={node.primary}:{MASTER_PORT}",
             f"-dir={data}",
             f"-port={VOLUME_PORT}",
-            "-max=0",
+            f"-max={slots}",
             f"-minFreeSpace={MIN_FREE}",
         ]
     return [
@@ -225,7 +254,7 @@ def weed_args(node: Node, home: Path) -> list[str]:
         f"-master.defaultReplication={node.replication}",
         f"-master.volumeSizeLimitMB={VOLUME_SIZE_MB}",
         f"-volume.port={VOLUME_PORT}",
-        "-volume.max=0",
+        f"-volume.max={slots}",
         f"-volume.minFreeSpace={MIN_FREE}",
         "-filer",
         f"-filer.port={FILER_PORT}",
@@ -411,7 +440,10 @@ def task_script(pythonw: Path, script: Path) -> str:
     return "; ".join(
         [
             f"$a = New-ScheduledTaskAction -Execute '{pythonw}' -Argument '\"{script}\" run'",
-            '$t = New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME"',
+            # The session's own token, not $env:USERDOMAIN: over SSH a Microsoft-account
+            # user's USERDOMAIN reads WORKGROUP, which maps to no SID (4470b03d).
+            "$u = [Security.Principal.WindowsIdentity]::GetCurrent().Name",
+            "$t = New-ScheduledTaskTrigger -AtLogOn -User $u",
             # New-ScheduledTaskTrigger has no event trigger; the CIM class is the cmdlet's.
             "$e = Get-CimClass -ClassName MSFT_TaskEventTrigger"
             " -Namespace Root/Microsoft/Windows/TaskScheduler | New-CimInstance -ClientOnly",
@@ -717,6 +749,17 @@ def report_fsck(home: Path = HOME) -> None:
     print("fsck: every filer entry's chunks are on a volume server")
 
 
+# Volumes a master grows in batches and never fills -- a promote leaves the old primary's
+# behind (00fc65a7), and each holds a slot an evacuation needs. Deleted only once nothing
+# has touched them for an hour, so a volume just grown for a write is left alone.
+PRUNE_COMMANDS = ["lock", "volume.deleteEmpty -quietFor=1h -force", "unlock"]
+
+
+def prune_empty(home: Path = HOME) -> None:
+    """Delete every empty volume in the pool, freeing its slot; the master regrows them."""
+    _shell(_read_node(home), home, shell_script(PRUNE_COMMANDS), timeout=600)
+
+
 def _wait_for_filer(node: Node, timeout_s: float = 180) -> None:
     """Block until the filer on `node` answers HTTP at all; it starts after the master."""
     deadline = time.monotonic() + timeout_s
@@ -940,6 +983,44 @@ def _index_to_restore(home: Path, old: str) -> Path:
     return meta
 
 
+# The collection of the one empty volume a planned promote has the old master grow here.
+HANDOVER_COLLECTION = "pool-handover"
+
+
+def grow_url(master: str, data_node: str) -> str:
+    """The old master's call growing one empty volume on `data_node`'s volume server."""
+    query = urllib.parse.urlencode(
+        {
+            "count": 1,
+            "collection": HANDOVER_COLLECTION,
+            "replication": "000",
+            "dataNode": f"{data_node}:{VOLUME_PORT}",
+        }
+    )
+    return f"http://{master}:{MASTER_PORT}/vol/grow?{query}"
+
+
+def _reserve_volume_ids(old: str, node: Node) -> None:
+    """Carry the old master's volume ids over to the master this node is about to start.
+
+    A new master numbers volumes from the highest id its own volume server reports, and
+    knows nothing of the volumes only the old primary holds until that PC is demoted: in
+    between, both grew a volume 52 (00fc65a7, and the 2026-12-01 promote before it). A
+    volume the old master grows here carries its newest id, so the new master's first
+    grown volume comes after every one the old master handed out. One the old master
+    grows *after* this, before its PC is demoted, can still clash: demote it promptly.
+    """
+    try:
+        reply = _get_json(grow_url(old, node.ip), timeout=60)
+    except (OSError, ValueError) as exc:
+        reply = {"error": str(exc)}
+    if reply.get("error"):
+        _warn(
+            f"{old} did not grow the volume that carries its ids over ({reply['error']}): "
+            "the new master may reuse an id the old primary still holds"
+        )
+
+
 def promote(home: Path = HOME, root: Path | None = None) -> Node:
     """Make this volume node the primary, over the volumes and index copy it holds.
 
@@ -958,6 +1039,8 @@ def promote(home: Path = HOME, root: Path | None = None) -> Node:
     else:
         old = node.primary
         meta = _index_to_restore(home, old)
+        if _master_answers(old):
+            _reserve_volume_ids(old, node)
         _ensure_identity(home, root)
         pins, dropped = drop_pins(_read_json(home / "pins.json", {}), old)
         for bucket in dropped:
@@ -986,6 +1069,7 @@ def promote(home: Path = HOME, root: Path | None = None) -> Node:
     if _master_answers(old):
         print(
             f"and on {old}, which still runs a master: storage-node.py demote --primary {node.ip}"
+            " -- now, before it grows another volume -- then here: storage-node.py prune-empty"
         )
     return node
 
@@ -1068,6 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
     p_shell = sub.add_parser("shell", help="run weed shell lines against the primary")
     p_shell.add_argument("commands", nargs="+", help='one line each, e.g. "volume.list"')
     sub.add_parser("fsck", help="name every filer entry whose bytes no volume holds")
+    sub.add_parser("prune-empty", help="delete the pool's empty volumes, freeing their slots")
     for name in ("credentials", "backup-meta", "run", "stop"):
         sub.add_parser(name)
     args = parser.parse_args(argv)
@@ -1079,6 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
         "configure-buckets": lambda: configure_buckets(args.pin, HOME, args.replication),
         "shell": lambda: shell(args.commands, HOME),
         "fsck": lambda: report_fsck(HOME),
+        "prune-empty": lambda: prune_empty(HOME),
         "credentials": lambda: credentials(HOME),
         "backup-meta": lambda: print(backup_meta(HOME)),
         "promote": lambda: promote(HOME, Path(args.root) if args.root else CONSUMER_ROOT),
