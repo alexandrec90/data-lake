@@ -29,6 +29,9 @@ the merge.
    every tier passes, a QA session checks that against the real machine (devkit's
    `scripts/robo_qa.py`). Write the body to `logs/land-body.md` with
    the Write tool (`logs/` is ignored, so it is never committed).
+   - When this change fixes, finishes or redoes an earlier PR, say what went wrong with
+     it and add `Follows: #N` on a line of its own: devkit's trail of changes
+     (`scripts/change_audit.py`) groups it under #N.
    - Only when the arguments above are `hold`: end the body with `Hold: yes` standing
      alone on its own line. The PR then waits for the person. Never add it on your own
      judgement, nor because a change looks risky to you.
