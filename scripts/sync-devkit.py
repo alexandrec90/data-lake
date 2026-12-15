@@ -120,11 +120,28 @@ DOTENV_INSTALL_SCRIPT = (
     "curl -sSfL https://raw.githubusercontent.com/dotenv-linter/dotenv-linter/master/install.sh \\",
     "| sh -s -- -b /usr/local/bin",
 )
-DOTENV_INSTALL = (
+# The same release with no second source, which the template wrote until 2026-12-15: the
+# release host answered 403 to all five retries and reddened tvshell's gate (6d971d40).
+DOTENV_INSTALL_ONE_SOURCE = (
     'curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \\',
-    "  https://github.com/dotenv-linter/dotenv-linter/releases/download/"
+    "https://github.com/dotenv-linter/dotenv-linter/releases/download/"
     f"v{DOTENV_LINTER_VERSION}/dotenv-linter-linux-x86_64.tar.gz",
     'sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter',
+)
+# crates.io is another host, and the hosted runner carries cargo. The build is minutes, so
+# it is the fallback and not the rule.
+DOTENV_INSTALL = (
+    'if curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/dotenv-linter.tgz" \\',
+    "  https://github.com/dotenv-linter/dotenv-linter/releases/download/"
+    f"v{DOTENV_LINTER_VERSION}/dotenv-linter-linux-x86_64.tar.gz",
+    "then",
+    '  sudo tar -xzf "$RUNNER_TEMP/dotenv-linter.tgz" -C /usr/local/bin dotenv-linter',
+    "else",
+    '  echo "::warning::no dotenv-linter release download; building it from crates.io"',
+    f"  cargo install dotenv-linter --version {DOTENV_LINTER_VERSION} --locked"
+    ' --root "$RUNNER_TEMP/dotenv-linter"',
+    '  sudo install "$RUNNER_TEMP/dotenv-linter/bin/dotenv-linter" /usr/local/bin/dotenv-linter',
+    "fi",
 )
 
 # Windows only, and load-bearing whenever this script runs unattended.
@@ -626,22 +643,24 @@ def _with_inserts(lines: list[str], inserts: dict[int, str]) -> str:
 
 
 def pin_dotenv_install(text: str) -> str:
-    """`text` with each `install.sh` pipe of dotenv-linter replaced by `DOTENV_INSTALL`
-    at the same indent. Idempotent, and a gate that installs it some other way, or not at
-    all, is left as the project wrote it."""
+    """`text` with each step an earlier template wrote for dotenv-linter (the `install.sh`
+    pipe, `DOTENV_INSTALL_ONE_SOURCE`) replaced by `DOTENV_INSTALL` at the same indent.
+    Idempotent, and a gate that installs it some other way, or not at all, is left as the
+    project wrote it."""
     lines = text.splitlines(keepends=True)
     out: list[str] = []
     index = 0
     while index < len(lines):
         line = lines[index]
-        following = lines[index + 1].strip() if index + 1 < len(lines) else ""
-        if (line.strip(), following) == DOTENV_INSTALL_SCRIPT:
-            pad = line[: _indent(line)]
-            out += [f"{pad}{new}\n" for new in DOTENV_INSTALL]
-            index += 2
-            continue
-        out.append(line)
-        index += 1
+        for old in (DOTENV_INSTALL_SCRIPT, DOTENV_INSTALL_ONE_SOURCE):
+            if tuple(each.strip() for each in lines[index : index + len(old)]) == old:
+                pad = line[: _indent(line)]
+                out += [f"{pad}{new}\n" for new in DOTENV_INSTALL]
+                index += len(old)
+                break
+        else:
+            out.append(line)
+            index += 1
     return "".join(out)
 
 
@@ -660,7 +679,9 @@ def _wire_gate_runs(root: Path) -> None:
         print(f"  {PR_GATE_FILE}: runs on a PR only when the PR waits for a gate")
     pinned = pin_dotenv_install(updated)
     if pinned != updated:
-        print(f"  {PR_GATE_FILE}: installs dotenv-linter v{DOTENV_LINTER_VERSION}, with retries")
+        print(
+            f"  {PR_GATE_FILE}: installs dotenv-linter v{DOTENV_LINTER_VERSION}, from two sources"
+        )
     if pinned != text:
         path.write_text(pinned, encoding="utf-8", newline="\n")
 
