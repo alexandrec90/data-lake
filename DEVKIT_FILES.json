@@ -1,14 +1,14 @@
 {
-  "devkit_tag": "v0.11.134",
+  "devkit_tag": "v0.11.136",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "f6897b8485d3e0c620fd58cfe42924bae30921826c8f39eff6dbda803322305c",
     ".claude/hooks/session-start.sh": "b24d6984809d5ae04ef36aa16a1dea0fbfd11c6b2f70c7d2ed3c935e312a4de2",
     ".claude/rules/authoring.md": "6b2ac11c4fbfe094c1c7b4fa64406d8a5af6fef57467090848c3983dd076ea11",
     ".claude/rules/dashboards.md": "a310446535f8dcc4e170e88e3e85b5df249f323adc6426f19124519212220813",
-    ".claude/rules/engineering.md": "a54c3e68520f6d34abc856b6c171448830cbaad541ee1baec7e848851add1981",
+    ".claude/rules/engineering.md": "65220c0293464998a80f0aa1115d1ba3636576f38577f28a6010bacdfe6a5221",
     ".claude/rules/local-e2e.md": "319bd535571e18559ee8b11477bddefa2c6921cbac63b9b30ecf0cba5c3b1447",
-    ".claude/rules/session-scope.md": "ce6e8508f734a52d86a134dfa567f575f9204dfdfd5e3bcc70d665edf4bc8bd1",
+    ".claude/rules/session-scope.md": "8259e282773bd36c0a0512787b3c8948ee1c319fd17ea28813828a419492ce3e",
     ".claude/ship-intent.md": "77dfd1119337bb45a0abddfcfe70e5599be5cf749225ca030886dc5588bbeaa9",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
     ".claude/skills/land/SKILL.md": "eaa9a528de7575e955bef671ebe74d740eeb2cff58c528270f0899c3ff11cf03",
@@ -98,7 +98,7 @@
     "scripts/ship.py": "c60d2e02eecd12ae5c05a34f3712a2018c261f9c7f3581e7abc32175f498560e",
     "scripts/sync-codex-context.py": "1c71032db6058751ef56514b831cda9bd5faa72a470256b3b7ac84cb9208ff00",
     "scripts/sync-codex-hooks.py": "6ab071f00922cef0a62bacd2b98583cdb49dd532b1046048b3bca74442d6feb8",
-    "scripts/sync-devkit.py": "95120aff3c5242f4dd60ed12e9b2579e44a8ceeccb4fba7931339ccf7fae3c06",
+    "scripts/sync-devkit.py": "17afc3bbd1f97f8fb699f56ec0baa99c186db006c7819e612047f7d0be4e5711",
     "scripts/task_branch.py": "5860c09a478c96c18e9f1f508c4f10a3e9f9963b473ff56f9b799801ce1ef80d",
     "scripts/tidy-main.py": "ca50160ab62d12868dd208336fc951b30d9328b52e37b9b4603e0df963eec64c"
   },

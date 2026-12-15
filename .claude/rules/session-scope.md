@@ -30,4 +30,7 @@ check after you stop, and a red one goes to a fresh fixer session, failures name
 sentence says, follows that prompt and [`.claude/fixer.md`](../fixer.md), tests and
 provisioning included.
 
+**Run an elevated command yourself**, never hand it over: on Windows, one
+`Start-Process pwsh -Verb RunAs -Wait`, which the person approves at the UAC prompt.
+
 A fix the owner asks for starts with `checks/<id>.toml` (`.claude/rules/local-e2e.md`).

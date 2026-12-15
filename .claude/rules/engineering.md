@@ -107,9 +107,7 @@ same OS.
 **One exception, and it is the only one that can exist:** a *bootstrap* that provisions
 the interpreter cannot be written in it. A script that runs before Python is installed —
 and nothing else — may be a native shell script, and it says in its own header why it is
-not Python. Anything that can assume an interpreter does; "it was easier in PowerShell"
-is not the exception, and a second native script doing work the first could have handed
-to Python is the shape this clause exists to refuse.
+not Python. Anything that can assume an interpreter does.
 
 - **Expose pure importable functions** behind `if __name__ == '__main__'`, so the logic is
   testable without spawning a subprocess, and keep side effects inside `main()`: the suite
