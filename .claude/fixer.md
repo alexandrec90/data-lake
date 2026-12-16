@@ -111,6 +111,11 @@ did not need to:
   none of the three blockers either: write `logs/fix-blocked.md` with a line
   `Waits on: https://github.com/<owner>/<repo>/pull/<n>`, and the pass holds this
   problem until that PR closes, then sends the next fixer.
+- **Is it an outage at a site this repository reads?** The same line, with the https URL
+  that has to answer: `Waits on: https://<site>/<path>`. The pass holds the problem until
+  a GET of it returns a body, then re-runs the red run. Check first that the site is what
+  broke: a reply that arrives and no longer parses is this repository's to fix. Never
+  loosen or skip the test to ride an outage out.
 
 ## Report
 
