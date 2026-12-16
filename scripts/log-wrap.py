@@ -116,8 +116,15 @@ SESSION_ENDED = 0x40010004
 # takes `git` off PATH for minutes, and the Ship job that started inside that window on
 # 2026-12-14 filed `ProgramMissing: 'git' could not be started` for triage (8b05784f),
 # with nothing on disk for a session to fix. `fix_findings.present` drops the fix pass's
-# own finding the same way. A program still missing when the run ends is filed.
+# own finding the same way. A job that crashes at once ends inside the same upgrade --
+# Ship on 2026-12-16, a second after it started (e22aeb74) -- so an unattended run waits
+# `PATH_WAIT` for the program before asking (`await_path`). One still missing is filed.
 UNSTARTED_EVENT = "scheduled-job-unstarted"
+# Longer than Git's installer takes, a minute or two, and short enough that the shortest
+# task limit (`install-fix-trigger.TIME_LIMIT`, five minutes) does not end the wrapper
+# before it files.
+PATH_WAIT = 180
+PATH_POLL = 5
 # `sweep.ProgramMissing`'s own words, quoted program and all.
 OFF_PATH = re.compile(r"'([^'\r\n]+)' could not be started: it is not on PATH")
 
@@ -560,8 +567,16 @@ def child_env(
     the caller decided -- and, for an `unattended` child, no prompts (`UNATTENDED_ENV`).
 
     `title` is set as `JOB_ENV` unconditionally: an outer wrapper's label is not the job
-    that ran, the innermost one is."""
+    that ran, the innermost one is.
+
+    A double quote left open in a Windows PATH is dropped. An installer left one in a
+    machine PATH, and past it `cmd.exe` found no program and `gh` no git, so jobs failed
+    on tools the PC has (aaf27352). devkit's `sweep.closed_path` is the same rule, not
+    imported because this file is vendored and that one is not."""
     env = dict(os.environ if base is None else base)
+    for key in [key for key in env if key.upper() == "PATH"]:
+        if sys.platform == "win32" and env[key].count('"') % 2:
+            env[key] = env[key].replace('"', "")
     for key, value in (COLOR_ENV | (UNATTENDED_ENV if unattended else {})).items():
         env.setdefault(key, value)
     if title:
@@ -815,6 +830,8 @@ def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> i
         archived = archive_artifact(root or Path.cwd(), name, body)
         artifact = archived or artifact_ref(name, kept=kept is not None)
         source = cause_source(output, root or Path.cwd())
+        if always:
+            await_path(source)
         failure = Failure(
             failure_message(title, always), command, code, artifact, source, started, head
         )
@@ -926,6 +943,21 @@ def back_on_path(output: str, which: Callable[[str], str | None] | None = None) 
     which = which or shutil.which
     missing = set(OFF_PATH.findall(output))
     return bool(missing) and all(which(program) is not None for program in missing)
+
+
+def await_path(
+    output: str,
+    which: Callable[[str], str | None] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> None:
+    """Wait until every program `output` names as off PATH is back (`back_on_path`), for
+    `PATH_WAIT` at most; at once when it names none. Bounded by count, not clock."""
+    if not OFF_PATH.search(output):
+        return
+    for _poll in range(PATH_WAIT // PATH_POLL):
+        if back_on_path(output, which):
+            return
+        (sleep or time.sleep)(PATH_POLL)
 
 
 def started_stamp(started: float) -> str:

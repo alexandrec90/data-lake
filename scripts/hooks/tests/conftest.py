@@ -7,12 +7,41 @@ pure functions.
 """
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
+
+# Git's repo scoping, dropped for the whole process. Git exports these to every hook and a
+# `git -C <tmp>` honours them over its cwd, so a suite started from inside one hands each
+# fixture repo the real one: `git config user.email t@example.invalid` in a fixture became
+# the identity of a checkout, and authored its commits for three months (93327ada). At
+# import and not in a fixture, so a test module's own import-time git is covered too.
+for _leaked in (
+    "GIT_DIR",
+    "GIT_COMMON_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_INDEX_VERSION",
+    "GIT_PREFIX",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_QUARANTINE_PATH",
+    "GIT_NAMESPACE",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+):
+    os.environ.pop(_leaked, None)
 
 
 @pytest.fixture(autouse=True)

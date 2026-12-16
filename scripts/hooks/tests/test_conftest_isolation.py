@@ -64,3 +64,30 @@ def test_both_trees_collect_in_one_pytest_in_either_order(tmp_path, order):
     )
     assert done.returncode == 0, done.stdout + done.stderr
     assert "2 passed" in done.stdout
+
+
+def test_a_fixture_run_from_a_git_hook_leaves_the_hooks_repository_alone(tmp_path):
+    """93327ada: git exports `GIT_DIR` to a hook, and a fixture's `git config user.email`
+    under it wrote the test's identity into the real checkout."""
+    root = _project(tmp_path / "project")
+    real = tmp_path / "real"
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("PYTEST_", "GIT_"))}
+    subprocess.run(["git", "init", "-q", str(real)], check=True, env=clean)
+    target = root / "scripts" / "hooks" / "tests" / "test_fixture.py"
+    target.write_text(
+        "import subprocess\n\n\ndef test_fixture(tmp_path):\n"
+        "    for args in (['init', '-q'], ['config', 'user.email', 't@example.invalid']):\n"
+        "        subprocess.run(['git', *args], cwd=tmp_path, check=True)\n",
+        encoding="utf-8",
+    )
+    options = ["-q", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'inner'}"]
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", *options, str(target)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**clean, "GIT_DIR": str(real / ".git")},
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "example.invalid" not in (real / ".git" / "config").read_text(encoding="utf-8")
