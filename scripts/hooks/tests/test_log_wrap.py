@@ -106,6 +106,20 @@ def test_the_child_keeps_colour_unless_the_caller_decided():
     assert lw.child_env({"FORCE_COLOR": "0"})["FORCE_COLOR"] == "0"
 
 
+def test_the_child_gets_a_path_with_no_quote_left_open(monkeypatch):
+    """aaf27352: past an installer's stray quote `gh` found no git, so the release job
+    pushed v0.11.139's branch and failed to open its PR."""
+    monkeypatch.setattr(lw.sys, "platform", "win32")
+    broken = {"Path": 'C:\\WireGuard";C:\\Git\\cmd', "KEPT": 'say "'}
+    env = lw.child_env(broken)
+    assert (env["Path"], env["KEPT"]) == ("C:\\WireGuard;C:\\Git\\cmd", 'say "')
+    assert '"' in broken["Path"], "the caller's own mapping is left alone"
+    balanced = '"C:\\a;b";C:\\c'
+    assert lw.child_env({"PATH": balanced})["PATH"] == balanced
+    monkeypatch.setattr(lw.sys, "platform", "linux")
+    assert lw.child_env({"PATH": '/opt/a"b'})["PATH"] == '/opt/a"b', "a legal character there"
+
+
 def test_the_child_writes_the_utf8_this_wrapper_reads(monkeypatch):
     """`stream` decodes UTF-8, but a Python child writing to a pipe encodes with the
     locale's code page -- cp1252 on Windows -- and dies on the first character outside
@@ -1108,6 +1122,42 @@ def test_a_program_still_off_path_is_filed(tmp_path, monkeypatch):
     lw.record_failure(failure, tmp_path)
     [fields] = _fields(ledger)
     assert fields["event"] == lw.FAILED_EVENT
+
+
+@pytest.mark.parametrize(
+    ("back_after", "flag", "event"),
+    [
+        (3, ["--always"], "UNSTARTED_EVENT"),
+        (10**6, ["--always"], "FAILED_EVENT"),
+        (3, [], "FAILED_EVENT"),
+    ],
+)
+def test_an_unattended_run_waits_for_the_upgrade_that_took_its_program(
+    tmp_path, monkeypatch, back_after, flag, event
+):
+    """e22aeb74: Ship crashed a second after it started, while Git's installer still ran,
+    so a single look found `git` missing and filed it. A clicked run holds no terminal."""
+    ledger = _ledger(tmp_path, monkeypatch)
+    slept = []
+    monkeypatch.setattr(lw.time, "sleep", slept.append)
+    monkeypatch.setattr(
+        lw.shutil, "which", lambda _program: "git.exe" if len(slept) >= back_after else None
+    )
+    lw.main([*flag, "Ship", "--", "x"], run=lambda _c: (1, _OFF_PATH), root=tmp_path)
+    [fields] = _fields(ledger)
+    assert fields["event"] == getattr(lw, event)
+    assert sum(slept) <= lw.PATH_WAIT
+    assert bool(slept) is bool(flag)
+
+
+def test_await_path_returns_at_once_for_any_other_failure():
+    lw.await_path("E: boom", lambda _p: None, lambda _s: pytest.fail("waited"))
+    lw.await_path(_OFF_PATH, lambda _p: "x", lambda _s: pytest.fail("waited"))
+
+
+def test_the_wait_for_a_program_ends_inside_the_shortest_task_limit():
+    """Past it the scheduler would end the wrapper before it filed anything."""
+    assert lw.PATH_WAIT < 5 * 60
 
 
 def test_back_on_path_needs_every_named_program_back():
