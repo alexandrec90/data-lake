@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import REPO_ROOT, load_module
@@ -1139,11 +1140,18 @@ def test_an_unattended_run_waits_for_the_upgrade_that_took_its_program(
     so a single look found `git` missing and filed it. A clicked run holds no terminal."""
     ledger = _ledger(tmp_path, monkeypatch)
     slept = []
-    monkeypatch.setattr(lw.time, "sleep", slept.append)
+    # The wrapper's own `time`, never the shared module's `sleep`: `subprocess` polls a child
+    # through that one on POSIX, so a slow `git` in `head_stamp` was counted as this wait.
+    monkeypatch.setattr(lw, "time", SimpleNamespace(time=time.time, sleep=slept.append))
     monkeypatch.setattr(
         lw.shutil, "which", lambda _program: "git.exe" if len(slept) >= back_after else None
     )
-    lw.main([*flag, "Ship", "--", "x"], run=lambda _c: (1, _OFF_PATH), root=tmp_path)
+
+    def run(_command):
+        time.sleep(0.001)  # what POSIX `Popen.wait(timeout=)` does while a child still runs
+        return 1, _OFF_PATH
+
+    lw.main([*flag, "Ship", "--", "x"], run=run, root=tmp_path)
     [fields] = _fields(ledger)
     assert fields["event"] == getattr(lw, event)
     assert sum(slept) <= lw.PATH_WAIT

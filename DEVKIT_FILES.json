@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.140",
+  "devkit_tag": "v0.11.141",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "ab15d018d4888b42c35b5ce623ef6a50cecb6b7037ecd73c587d319ef78dc97e",
@@ -56,7 +56,7 @@
     "scripts/hooks/tests/test_land.py": "cd12184d6de5adc8ff0916854dafc7acbee9cead2bc9bd6c34cbe0487479a893",
     "scripts/hooks/tests/test_land_check.py": "d1da119cf173e365fd2cfeab267c9aaa893630ab06a9fe476149a2211a8f42e6",
     "scripts/hooks/tests/test_lint_fix.py": "deb89c25df49464aacf13e128ca82e01e1f0aa50fa50d46eb186caf7e0343ae9",
-    "scripts/hooks/tests/test_log_wrap.py": "eb8c1125f05c45f8abf5609b272966c67e1140223491af47b152ef7204c5fe25",
+    "scripts/hooks/tests/test_log_wrap.py": "47d282d17480d45104672eaa3f0e88fc1b148558420cd8a752cf1c2213d7091d",
     "scripts/hooks/tests/test_merge_dependabot_prs.py": "f155529fac0052e4d48e341e27df7484b04fb5c4cec5ecbf363820d1a92f7510",
     "scripts/hooks/tests/test_project_dependabot.py": "2cfb053b7eef00023f981f44c0b5a97252ca803fe6626ba613659fb1972980fa",
     "scripts/hooks/tests/test_project_settings.py": "0cb3ba7d02be8dcd14f5cd901d0b02f4779fb10f5c9c65d3ca5d3fcf460c66b7",
