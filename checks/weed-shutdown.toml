@@ -1,0 +1,25 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# Windows names every program still running 5 s into a shutdown in the System log
+# (winsrvext 100). Both of the owner's reported shutdowns had weed.exe among them, and
+# weed.exe has no window, so the shutdown screen listed it without a name. This counts
+# the owner's own shutdowns since the deployed storage-node.py last changed, and those
+# weed.exe held up.
+
+request = "Some nameless program was preventing shutdown last night and wouldn't close - can you please find out what it is? ... It just happened again. I rebooted PC and there's a nameless program that wouldn't close."
+symptom = "On shutting down (2026-12-15 00:09) and restarting (2026-12-16 18:19) DESKTOP-ML5F3PJ, Windows showed a nameless program that would not close; the System log named weed.exe as delaying system shutdown after 5000 ms both times."
+asked = "2026-12-16"
+on = "DESKTOP-ML5F3PJ"
+# Nothing to judge until the owner next shuts down or restarts this PC.
+case = "shutdowns"
+
+run = [
+  '"{python}" "{checkout}\checks\shutdown_delays.py" --since-file "{home}\AppData\Local\seaweedfs\storage-node.py"',
+]
+
+[measure.shutdowns]
+min = 1
+
+# No shutdown held up by weed.exe.
+[measure.weed_delays]
+max = 0
