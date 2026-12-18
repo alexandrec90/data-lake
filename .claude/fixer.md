@@ -26,7 +26,8 @@ last sentence stands in the way.
 
 ## An environment that cannot run the checks is part of the fix
 
-Project sessions run no checks and never provision; a fixer does both. A fixer that
+Project sessions test only through `scripts/run-tests.py`, which provisions the tree,
+and stop where it cannot; a fixer runs every check and provisions by hand. A fixer that
 finds the linter or the tests unable to *start* fixes that in the same session. A
 missing `.venv` or `node_modules`, or a runtime off the project's pin, for example. It
 does not mention the problem in passing, write `logs/fix-blocked.md` over it, or leave
