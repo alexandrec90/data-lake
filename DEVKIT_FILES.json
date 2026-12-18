@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.143",
+  "devkit_tag": "v0.11.144",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "9122fbcaabc188cdfbfe9e7e3833403ce41fcbe2524b8626eb105cc0332c1dad",
@@ -9,7 +9,7 @@
     ".claude/rules/engineering.md": "ae0c0e8d7b571a2f4bd5bf296825ccf6a9f5e23f464724da99da81ece57a87ac",
     ".claude/rules/local-e2e.md": "319bd535571e18559ee8b11477bddefa2c6921cbac63b9b30ecf0cba5c3b1447",
     ".claude/rules/session-scope.md": "b624d67d9af9bdbc802eb5286d0acc83c4ed29b613d35146e281a4c898f5ca1c",
-    ".claude/ship-intent.md": "77dfd1119337bb45a0abddfcfe70e5599be5cf749225ca030886dc5588bbeaa9",
+    ".claude/ship-intent.md": "e5eb2e62494a2879f023352c95a953972092f9383342a6471b42238f723f74bb",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
     ".claude/skills/land/SKILL.md": "eaa9a528de7575e955bef671ebe74d740eeb2cff58c528270f0899c3ff11cf03",
     ".github/workflows/dependabot-automerge.yml": "1782e8effd815ab874839d4d37958e9ebd5e1b69bccd55b80bee02836cfa69da",
