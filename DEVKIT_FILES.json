@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.141",
+  "devkit_tag": "v0.11.142",
   "files": {
     ".claude/engineering-evidence.md": "c0cc4b984fe4c0f211ab848b23126a458f2a0d49c557524f64cc805a3c451827",
     ".claude/fixer.md": "ab15d018d4888b42c35b5ce623ef6a50cecb6b7037ecd73c587d319ef78dc97e",
@@ -24,7 +24,7 @@
     "scripts/hooks/enforce-capped-bash.py": "d3cc8a3ab854dcd334ece04c60d6dbc5b3eeefdf96c98ff617e448e2391e1710",
     "scripts/hooks/env-keys.py": "ce7a2bfa55bda8e0c2265415ece4a6805ead91c47db3df217c7bb2f58bd57450",
     "scripts/hooks/harness_config.py": "da239db983af1d53414fbb349f4e2b6e980892e246be661c30cb2e3f913de7ce",
-    "scripts/hooks/harness_events.py": "07a884b2a02f0283de8c4d68921d61af9819be9f888d45ea61e3801a9b717030",
+    "scripts/hooks/harness_events.py": "4dd841b1b5cdadc6ced7ab6d9f461fb63743925a73ecf31befb090d750184f15",
     "scripts/hooks/invoke-capped.py": "012e385bf2f25e8cae8ed5c18712cc3b1689c682725692cd63f5a4b8506dfc55",
     "scripts/hooks/lint-fix.py": "aeb87769b3ff58fcaf4c355dec76491274db84fc32abd891c9920c1708cefe84",
     "scripts/hooks/report-harness-defect.py": "e7162647c14e2646ff87875371b5d3dc19d3005af8763d751934217adce9dd43",
@@ -56,7 +56,7 @@
     "scripts/hooks/tests/test_land.py": "cd12184d6de5adc8ff0916854dafc7acbee9cead2bc9bd6c34cbe0487479a893",
     "scripts/hooks/tests/test_land_check.py": "d1da119cf173e365fd2cfeab267c9aaa893630ab06a9fe476149a2211a8f42e6",
     "scripts/hooks/tests/test_lint_fix.py": "deb89c25df49464aacf13e128ca82e01e1f0aa50fa50d46eb186caf7e0343ae9",
-    "scripts/hooks/tests/test_log_wrap.py": "47d282d17480d45104672eaa3f0e88fc1b148558420cd8a752cf1c2213d7091d",
+    "scripts/hooks/tests/test_log_wrap.py": "1b07e9b975ae0a9a81477d4316e6756c85c823fb2d28733bff189b1a07f6f577",
     "scripts/hooks/tests/test_merge_dependabot_prs.py": "f155529fac0052e4d48e341e27df7484b04fb5c4cec5ecbf363820d1a92f7510",
     "scripts/hooks/tests/test_project_dependabot.py": "2cfb053b7eef00023f981f44c0b5a97252ca803fe6626ba613659fb1972980fa",
     "scripts/hooks/tests/test_project_settings.py": "0cb3ba7d02be8dcd14f5cd901d0b02f4779fb10f5c9c65d3ca5d3fcf460c66b7",

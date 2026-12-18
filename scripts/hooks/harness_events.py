@@ -474,7 +474,7 @@ UNRESOLVED_SAYS = (
     "name or service not known",
     "temporary failure in name resolution",
     # Windows' "No such host is known" and Go's "lookup <name>: no such host", which is
-    # Docker's build: desktop-b9fc8vp's redeploys on 2026-12-10 (78bab25a, f663640d).
+    # Docker's build: one PC's redeploys on 2026-12-10 (78bab25a, f663640d).
     "no such host",
     "nodename nor servname",
     "failed to lookup address",
@@ -490,7 +490,7 @@ PROBE_HOST = "github.com"
 PROBE_SECONDS = 5.0
 # git's and curl's words for `PROBE_HOST` itself not resolving. That name does not go
 # away, so a failure saying it is this machine's network at that moment, whatever the
-# probe says a minute later: on 2026-12-10 desktop-b9fc8vp's DNS came and went, and three
+# probe says a minute later: on 2026-12-10 one PC's DNS came and went, and three
 # `Worktree Reconcile` runs that said it were filed because the lookup answered again by
 # the time the job ended (549bac9e, 7da61ba8, 46cd52f0).
 PROBE_UNRESOLVED = f"could not resolve host: {PROBE_HOST}"

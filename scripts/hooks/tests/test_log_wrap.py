@@ -1089,7 +1089,7 @@ def test_a_lookup_failing_while_github_resolves_is_still_filed(tmp_path, monkeyp
 def test_github_not_resolving_is_kept_off_the_backlog_once_the_network_is_back(
     tmp_path, monkeypatch
 ):
-    """549bac9e: desktop-b9fc8vp's DNS answered again by the time the job ended."""
+    """549bac9e: a PC's DNS answered again by the time the job ended."""
     ledger = _ledger(tmp_path, monkeypatch)
     events = load_module("scripts/hooks/harness_events.py")
     monkeypatch.setattr(events, "resolves", lambda **_: True)
