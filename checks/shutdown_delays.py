@@ -51,9 +51,7 @@ def count(events: list[dict], since: datetime) -> tuple[int, int]:
             starts.append(when)
         elif event["id"] == 100 and "weed.exe" in (event.get("message") or "").lower():
             weed.append(when)
-    delayed = sum(
-        any(0 <= (w - s).total_seconds() <= WINDOW_S for w in weed) for s in starts
-    )
+    delayed = sum(any(0 <= (w - s).total_seconds() <= WINDOW_S for w in weed) for s in starts)
     return len(starts), delayed
 
 
