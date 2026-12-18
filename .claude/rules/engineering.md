@@ -23,8 +23,7 @@ that has no test, write the test in the same commit even if the logic didn't cha
 
 - **New unit of logic:** the happy path, the error cases, and the edge cases.
 - **Bug fix:** write the regression test first, against the behaviour the bug breaks. One
-  that has never failed is asserting the wrong thing; CI or a fixer watches it fail, not
-  a project session.
+  that has never failed is asserting the wrong thing, so run it once before the fix.
 - **Coverage floors are ratchets:** never lower it merely to make a change pass. The
   other end of the same rule is the one that slips quietly, because raising a ceiling —
   a timeout, a retry count, a size or complexity limit, a baseline of known gaps — reads
@@ -34,8 +33,9 @@ that has no test, write the test in the same commit even if the logic didn't cha
   you found.
 - A skipped or `xfail` test carries a linked issue or a one-line reason in the marker.
 
-A project session runs no tests and provisions nothing to run them — see
-`.claude/rules/session-scope.md`. CI and the scheduled jobs run them.
+A project session runs the tests for its change through `scripts/run-tests.py` alone and
+provisions nothing by hand — see `.claude/rules/session-scope.md`. CI and the scheduled
+jobs run the rest.
 
 Instruction files — `CLAUDE.md`, `.claude/rules/*`, `.claude/skills/*` — are under this
 same mandate. See `.claude/rules/authoring.md`.
@@ -131,10 +131,8 @@ is misconfigured — turn it off rather than teaching everyone to ignore it.
 **Adding a family prefix to `select` enables every member, including the cosmetic ones.**
 Read its members and ignore the cosmetic ones in the same change. A rule already exempted
 in two or three directories is not a rule anyone wants: turn it off globally rather than
-exempt it a fourth time. Which selectors are off, which side of the split each family falls
-on, why a selector never spans linters, and the generated-project test that stops them
-drifting back are in [`.claude/engineering-evidence.md`](../engineering-evidence.md) —
-read it before editing any `select` or `ignore` list.
+exempt it a fourth time. Read [`.claude/engineering-evidence.md`](../engineering-evidence.md)
+before editing any `select` or `ignore` list.
 
 **Never silence a finding without naming the reason.** `# noqa`, `# type: ignore`,
 `# nosec`, `eslint-disable` each claim the tool is wrong *here*. Write the claim down, and
@@ -171,15 +169,9 @@ block, and `--pull` strips one — so the hook scripts are carried, not run.
 - `python scripts/sync-devkit.py --check` fails on drift, `--pull` adopts upstream,
   `--push` sends a change authored here back up. `DEVKIT_VERSION` records the upstream
   commit the copy corresponds to.
-- **`$DEVKIT_DIR` unset means there is nothing to compare against**, and the stamp decides
-  what that is worth — clean before adoption, a failure once `DEVKIT_VERSION` exists.
-- **An operator may switch the hook scripts off** — `DEVKIT_HOOKS_OFF`, inert while none
-  is wired.
-- A vendored script may depend on a file the project owns (`scripts/lint-all.py`,
-  `scripts/run-tests.py`); a missing one is a silent skip by design.
 
-The stamp rule, the switch's values and reach, and the drift check for a machine with no
-devkit clone are in [`.claude/engineering-evidence.md`](../engineering-evidence.md).
+An unset `$DEVKIT_DIR`, the `DEVKIT_HOOKS_OFF` switch and a vendored script's use of a
+file the project owns are in [`.claude/engineering-evidence.md`](../engineering-evidence.md).
 
 ## Guardrail: the harness is not your job
 
