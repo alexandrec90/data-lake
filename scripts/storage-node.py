@@ -155,6 +155,11 @@ MIN_FREE = "100GiB"
 # Smaller than the 30 GB default so a node's free space is used in finer steps and a
 # vacuum rewrites less at a time.
 VOLUME_SIZE_MB = 8192
+# Seconds a stopping volume server stops heartbeating before it exits. weed's default is
+# 10, and Windows calls anything still running 5 s into a shutdown a program that "is
+# delaying system shutdown" (winsrvext 100): ML5F3PJ's shutdowns of 2026-12-15 and
+# 2026-12-16 both sat on a nameless entry, weed.exe having no window to name it by.
+PRE_STOP_S = 1
 # A volume server's slots bound how many volumes it may hold, empty or full. weed's own
 # `-max=0` derives them from *free* space, so a node with 140 GB free got 17 and could not
 # take 30 mostly-empty volumes in an evacuation (b8d02dce). Slots come from the disk's
@@ -244,6 +249,7 @@ def weed_args(node: Node, home: Path) -> list[str]:
             f"-port={VOLUME_PORT}",
             f"-max={slots}",
             f"-minFreeSpace={MIN_FREE}",
+            f"-preStopSeconds={PRE_STOP_S}",
         ]
     return [
         *logging,
@@ -256,6 +262,7 @@ def weed_args(node: Node, home: Path) -> list[str]:
         f"-volume.port={VOLUME_PORT}",
         f"-volume.max={slots}",
         f"-volume.minFreeSpace={MIN_FREE}",
+        f"-volume.preStopSeconds={PRE_STOP_S}",
         "-filer",
         f"-filer.port={FILER_PORT}",
         "-s3",
