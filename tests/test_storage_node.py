@@ -114,6 +114,17 @@ def test_every_node_reserves_room_on_its_os_drive(node, flag):
     assert _flag(sn.weed_args(node, HOME), flag) == sn.MIN_FREE
 
 
+@pytest.mark.parametrize(
+    ("node", "flag"), [(PRIMARY, "volume.preStopSeconds"), (VOLUME, "preStopSeconds")]
+)
+def test_every_node_stops_inside_windows_shutdown_grace(node, flag):
+    """weed's 10 s default outlasts the 5 s after which Windows names a program as
+    delaying shutdown, so every node must stop well inside it."""
+    pre_stop = _flag(sn.weed_args(node, HOME), flag)
+    assert pre_stop is not None, f"weed_args no longer passes -{flag}"
+    assert int(pre_stop) < 5
+
+
 # --- buckets and credentials ------------------------------------------------------
 
 
