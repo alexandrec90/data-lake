@@ -16,7 +16,7 @@ _spec.loader.exec_module(dh)
 
 # The row as the live dashboard drew it on 2026-12-19.
 PAGE = (
-    '<table><tr><th>table</th><th>rows</th><th>size</th><th>updated</th></tr>'
+    "<table><tr><th>table</th><th>rows</th><th>size</th><th>updated</th></tr>"
     '<tr><td><a href="/db/ibkr_trader/public/orders">orders</a></td><td class="num">1</td>'
     '<td class="num">32.0 KB</td><td title="newest placed_at">2026-11-05T00:09:05+00:00</td></tr>'
     '<tr><td><a href="/db/ibkr_trader/public/price_bars">price_bars</a></td>'
@@ -63,7 +63,9 @@ def test_an_empty_table_shown_empty_is_green():
 
 def test_the_database_url_is_read_from_the_env_file(tmp_path):
     env = tmp_path / ".env"
-    env.write_text("A=1\nDATABASE_URL=postgresql+psycopg://u:p@127.0.0.1:5433/db\n", encoding="utf-8")
+    env.write_text(
+        "A=1\nDATABASE_URL=postgresql+psycopg://u:p@127.0.0.1:5433/db\n", encoding="utf-8"
+    )
     assert dh.database_url(env) == "postgresql+psycopg://u:p@127.0.0.1:5433/db"
 
 

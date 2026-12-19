@@ -848,6 +848,23 @@ def test_latest_of_an_empty_table_or_a_refusing_database_is_none(tmp_path):
     assert dash.latest(engine, "main", "absent", "fetched_at", DateTime()) is None
 
 
+def test_latest_over_chunks_is_the_newest_chunk_holding_a_row(tmp_path):
+    """A hypertable's newest value is in its newest chunk that has rows; the older ones,
+    compressed on a real one, are never read."""
+    from sqlalchemy import DateTime
+
+    engine = dash.open_engine(sqlite_db(tmp_path / "app.db"))
+    with engine.begin() as connection:
+        for name in ("newest", "newer", "older"):
+            connection.execute(text(f"CREATE TABLE {name} (ts TIMESTAMP)"))
+        connection.execute(text("INSERT INTO newer VALUES ('2026-12-19 00:00:00')"))
+        connection.execute(text("INSERT INTO older VALUES ('2027-01-01 00:00:00')"))
+    chunks = [("main", "newest"), ("main", "newer"), ("main", "older")]
+    found = dash.latest(engine, "main", "parent", "ts", DateTime(), chunks=chunks)
+    assert found == datetime(2026, 12, 19, tzinfo=UTC)  # older's later value is never read
+    assert dash.latest(engine, "main", "parent", "ts", DateTime(), chunks=chunks[:1]) is None
+
+
 def test_list_tables_reports_each_tables_last_update_and_its_column(tmp_path):
     engine = dash.open_engine(stamped_db(tmp_path / "app.db"))
     [posts] = dash.list_tables(engine)
@@ -864,6 +881,12 @@ def test_database_bytes_of_sqlite_is_its_pages(tmp_path):
 class FakeResult(list):
     def first(self):
         return self[0] if self else None
+
+    def all(self):
+        return list(self)
+
+    def scalar(self):
+        return self[0][0] if self else None
 
 
 class FakeConnection:
@@ -902,11 +925,97 @@ def test_postgres_sizes_estimate_rows_and_total_each_table():
     assert "pg_total_relation_size" in connection.sent[0]
 
 
-def test_hypertables_are_sized_with_their_chunks():
-    connection = FakeConnection([[(1,)], [("public", "price_bars", 7_000_000_000, 120_000_000)]])
-    sized = dash._hypertables(FakeEngine(connection))
-    assert sized == {("public", "price_bars"): (120_000_000, 7_000_000_000)}
+INTERNAL = "_timescaledb_internal"
+# ibkr_trader's price_bars on 2026-12-19, cut to three chunks: the newest uncompressed,
+# two compressed. Its compression stats said 673,768 rows, so approximate_row_count gave
+# 699,178; its batches held 6,511,501, and count(*) was 6,537,115.
+PRICE_BAR_CHUNKS = [
+    ("public", "price_bars", "ts", INTERNAL, "_hyper_1_1582_chunk", 25_614, 25_410.0, 3_317_760)
+    + (None, None),
+    ("public", "price_bars", "ts", INTERNAL, "_hyper_1_1580_chunk", 0, 0.0, 0)
+    + (INTERNAL, "compress_hyper_2_1583_chunk"),
+    ("public", "price_bars", "ts", INTERNAL, "_hyper_1_562_chunk", 0, 0.0, 0)
+    + (INTERNAL, "compress_hyper_2_1581_chunk"),
+]
+PRICE_BAR_SIZE = [("public", "price_bars", 643_710_976, 699_178)]
+
+
+def test_hypertables_count_compressed_rows_from_their_batches():
+    """The QA fail of #176: 699,178 shown for 6,537,115 rows."""
+    connection = FakeConnection([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], [(6_511_501,)]])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert (bars.rows, bars.bytes) == (6_537_115, 643_710_976)
+    assert bars.time_column == "ts"
+    assert bars.chunks == (
+        (INTERNAL, "_hyper_1_1582_chunk"),
+        (INTERNAL, "_hyper_1_1580_chunk"),
+        (INTERNAL, "_hyper_1_562_chunk"),
+    )
     assert "hypertable_size" in connection.sent[1] and "%" not in connection.sent[1]
+    assert "range_end DESC" in connection.sent[2] and "%" not in connection.sent[2]
+    assert "statement_timeout" in connection.sent[3]
+    assert connection.sent[4].count("_ts_meta_count") >= 2
+    assert "compress_hyper_2_1583_chunk" in connection.sent[4]
+    assert "compress_hyper_2_1581_chunk" in connection.sent[4]
+
+
+def test_hypertables_keep_timescales_estimate_when_the_batches_cannot_be_read():
+    from sqlalchemy.exc import OperationalError
+
+    class SlowBatches(FakeConnection):
+        def execute(self, statement):
+            if "_ts_meta_count" in str(statement):
+                raise OperationalError(str(statement), {}, Exception("statement timeout"))
+            return super().execute(statement)
+
+    connection = SlowBatches([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, []])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 699_178
+
+
+def test_hypertables_keep_timescales_estimate_when_a_chunks_rows_are_unknown():
+    never_analyzed = (
+        "public",
+        "price_bars",
+        "ts",
+        INTERNAL,
+        "_hyper_1_1583_chunk",
+        0,
+        -1.0,
+        8192,
+        None,
+        None,
+    )
+    connection = FakeConnection(
+        [[(1,)], PRICE_BAR_SIZE, [never_analyzed, *PRICE_BAR_CHUNKS], [], [(6_511_501,)]]
+    )
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 699_178
+
+
+def test_an_uncompressed_hypertable_is_its_chunks_estimates():
+    connection = FakeConnection([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS[:1]])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 25_614
+    assert len(connection.sent) == 3  # no compressed table, so nothing to sum
+
+
+def test_hypertable_rows_without_any_estimate_are_unknown():
+    never_analyzed = [(*PRICE_BAR_CHUNKS[0][:5], 0, -1.0, 8192, None, None)]
+    assert dash.hypertable_rows(FakeEngine(FakeConnection([])), never_analyzed, None) is None
+
+
+def test_compressed_rows_of_no_tables_is_zero_without_a_query():
+    connection = FakeConnection([])
+    assert dash.compressed_rows(FakeEngine(connection), []) == 0
+    assert connection.sent == []
+
+
+def test_updated_chunks_are_a_hypertables_only_for_its_time_column():
+    bars = dash.Hypertable(10, 10, "ts", ((INTERNAL, "_hyper_1_2_chunk"),))
+    assert dash.updated_chunks(bars, "ts") == ((INTERNAL, "_hyper_1_2_chunk"),)
+    assert dash.updated_chunks(bars, "fetched_at") == ()
+    assert dash.updated_chunks(None, "ts") == ()
 
 
 def test_hypertables_without_timescale_are_none():
