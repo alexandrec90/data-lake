@@ -672,14 +672,21 @@ class Surveyor:
         found: ArchiveSurvey | None = self._get(("archive", archive.settings.location))
         return found
 
-    def _keep(self, key: tuple[str, str], survey: Callable[[], Any], failed: Any) -> None:
-        try:
-            result = survey()
-        except Exception as exc:  # noqa: BLE001 - a bug shown on its page beats a dead worker
-            traceback.print_exc(file=sys.stderr)
-            result = failed(datetime.now(UTC), error=exc)
+    def _store(self, key: tuple[str, str], result: DatabaseSurvey | ArchiveSurvey) -> None:
         with self._lock:
             self._results[key] = result
+
+    def _keep(self, key: tuple[str, str], survey: Callable[[], Any], failed: Any) -> None:
+        """Keep `survey()`'s result under `key`. A bug is kept as a `failed` survey holding
+        it, so its page shows it, then re-raised: it ends only this pool task, whose future
+        holds it, so the round and the worker go on."""
+        try:
+            result = survey()
+        except Exception as exc:
+            traceback.print_exc(file=sys.stderr)
+            self._store(key, failed(datetime.now(UTC), error=exc))
+            raise
+        self._store(key, result)
 
     def survey(self, sources: Sources) -> None:
         """One round over `sources`, each in a worker of its own; returns when all are done."""
