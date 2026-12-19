@@ -813,6 +813,23 @@ def test_git_head_parses_sha(monkeypatch):
     assert sh.git_head(Path(".")) == "deadbee"
 
 
+def test_git_head_stamps_the_full_sha_whatever_the_clone_abbreviates_to(tmp_path):
+    """34ebf63d: `--short` wrote `b952a81` in one clone and `b952a81a` in another for
+    one commit, and two adoptions conflicted on DEVKIT_VERSION alone."""
+    import subprocess as _sp
+
+    def git(*args: str) -> str:
+        done = _sp.run(["git", "-C", str(tmp_path), *args], capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    git("init", "-q")
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x")
+    git("config", "core.abbrev", "9")
+    full = git("rev-parse", "HEAD")
+    assert sh.git_head(tmp_path) == full and len(full) == 40
+
+
 def test_git_head_none_on_failure(monkeypatch):
     import subprocess as _sp
 
