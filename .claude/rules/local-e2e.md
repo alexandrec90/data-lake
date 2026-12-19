@@ -65,7 +65,9 @@ every fire, idle or not, in a detached tree at origin's tip, once per tip, with
 `DEVKIT_DEPLOY=1` and the machine's Python (`deploy_merged.py` in devkit). So the script
 is stdlib-only or hands itself to the project's toolchain, does nothing when what is
 installed is already that tip, and is safe while someone is using the PC. Exit non-zero
-for a failed install; it is retried an hour on, and this tier is where it shows red.
+for a failed install; it is retried an hour on, and a red one sends this project's
+fixer, which installs it over SSH as an administrator where it needs one: the job never
+runs merged code elevated.
 
 **What a program crashes on in use goes in `scripts/health.py`, not in a test.** A
 crash in use breaks no test, so nothing sent a fixer at it. The same job runs this
