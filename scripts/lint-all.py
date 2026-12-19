@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run ruff, the format check, and mypy; write findings to a parseable artifact.
+"""Format with ruff, then run ruff and mypy; write findings to a parseable artifact.
+
+Formatting is applied, never checked: `.claude/rules/engineering.md` keeps style out of
+every session's verdict, so a file that only wanted reformatting is rewritten and named
+(`ruff format rewrote <path>`), and only a file ruff cannot format fails the run.
 
 The `lint` / `lint-changed` contract entrypoint the shared workspace tasks dispatch to
 (`devkit_project.ACTIONS["lint"]`), and what the vendored Stop hook calls. Findings go
@@ -104,6 +108,29 @@ def run_check(name: str, module_args: list[str]) -> tuple[str, int, str]:
     return name, result.returncode, (result.stdout + result.stderr).strip()
 
 
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def reformatted_files(diff: str) -> list[str]:
+    """The files a `ruff format --diff` run would rewrite, read off its `+++` headers:
+    the one per-file line every ruff version prints. Colour is stripped first."""
+    rows = ANSI.sub("", diff).splitlines()
+    return [row[4:].strip().replace("\\", "/") for row in rows if row.startswith("+++ ")]
+
+
+def apply_format(targets: list[str]) -> tuple[str, int, str]:
+    """`ruff format` over `targets`, naming each file it rewrote.
+
+    The result fails only where ruff could not format a file (a syntax error): a file
+    that merely wanted reformatting is fixed, not reported, so CI's `ruff-format` hook
+    has nothing left to say about it.
+    """
+    _name, _code, diff = run_check("format", ["ruff", "format", "--diff", *targets])
+    for path in reformatted_files(diff):
+        print(f"  ruff format rewrote {path}")
+    return run_check("format", ["ruff", "format", *targets])
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--changed", action="store_true", help="ruff over changed files only")
@@ -139,8 +166,9 @@ def main(argv: list[str] | None = None) -> int:
     results = []
     if targets:
         results += [
+            # First, so ruff check reads what will be committed.
+            apply_format(targets),
             run_check("ruff", ["ruff", "check", *targets]),
-            run_check("format", ["ruff", "format", "--check", *targets]),
             # Always the configured scope; see the module docstring.
             run_check("mypy", ["mypy", "src"]),
         ]
@@ -164,9 +192,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ARTIFACT.write_text(
         "# source: scripts/lint-all.py\n"
-        "# fix: uv run ruff check --fix src tests && uv run ruff format src tests\n"
-        + "\n\n".join(sections)
-        + "\n",
+        "# fix: uv run ruff check --fix src tests\n" + "\n\n".join(sections) + "\n",
         encoding="utf-8",
     )
     print(f"\nlint-all: FAILED - details in {ARTIFACT.relative_to(REPO_ROOT)}")

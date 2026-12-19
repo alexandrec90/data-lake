@@ -471,7 +471,71 @@ def test_a_python_path_still_runs_the_python_checks_beside_the_scan(monkeypatch,
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
 
     assert script.main(["--paths", "a.py"]) == 0
-    assert [call[0] for call in calls] == ["ruff", "ruff", "mypy", "pre_commit"]
+    assert [call[0] for call in calls] == ["ruff", "ruff", "ruff", "mypy", "pre_commit"]
+
+
+def test_an_unformatted_file_is_formatted_and_named_never_failed(monkeypatch, tmp_path, capsys):
+    """`.claude/rules/engineering.md`: formatting is never a session's failure. A
+    `ruff format --check` here failed a QA fixer's `--changed` run on "File would be
+    reformatted" alone; the run formats its scope instead, as devkit's template does,
+    and says which files it rewrote, so CI's `ruff-format` hook has nothing left."""
+    script = load_script("lint-all.py")
+    monkeypatch.setattr(script, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(script, "ARTIFACT", tmp_path / "logs" / "lint-errors.log")
+    (tmp_path / "a.py").write_text("x=1\n", encoding="utf-8")
+    diff = "\x1b[1m--- a.py\x1b[0m\n\x1b[1m+++ a.py\x1b[0m\n@@ -1 +1 @@\n-x=1\n+x = 1\n"
+    calls: list[list[str]] = []
+
+    def run_check(name, args):
+        calls.append(args)
+        if args[:2] == ["ruff", "format"] and "--diff" in args:
+            return name, 1, diff + "1 file would be reformatted"
+        return name, 0, ""
+
+    monkeypatch.setattr(script, "run_check", run_check)
+
+    assert script.main(["--paths", "a.py", "--no-secrets"]) == 0
+    assert ["ruff", "format", "a.py"] in calls, "the scope was never formatted"
+    assert all("--check" not in call for call in calls)
+    assert "ruff format rewrote a.py" in capsys.readouterr().out
+    assert script.ARTIFACT.read_text(encoding="utf-8") == ""
+
+
+def test_a_file_ruff_cannot_format_still_fails_the_run(monkeypatch, tmp_path):
+    script = load_script("lint-all.py")
+    monkeypatch.setattr(script, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(script, "ARTIFACT", tmp_path / "logs" / "lint-errors.log")
+    (tmp_path / "a.py").write_text("def (:\n", encoding="utf-8")
+    monkeypatch.setattr(
+        script,
+        "run_check",
+        lambda name, args: (
+            (name, 2, "error: Failed to parse a.py")
+            if args[:2] == ["ruff", "format"] and "--diff" not in args
+            else (name, 0, "")
+        ),
+    )
+
+    assert script.main(["--paths", "a.py", "--no-secrets"]) == 1
+    log = script.ARTIFACT.read_text(encoding="utf-8")
+    assert "=== format ===" in log and "Failed to parse a.py" in log
+
+
+def test_apply_format_diffs_then_formats_and_returns_the_formatting_result(monkeypatch):
+    script = load_script("lint-all.py")
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        script, "run_check", lambda name, args: (calls.append(args), (name, 0, "+++ a.py"))[1]
+    )
+    assert script.apply_format(["a.py"]) == ("format", 0, "+++ a.py")
+    assert calls == [["ruff", "format", "--diff", "a.py"], ["ruff", "format", "a.py"]]
+
+
+def test_reformatted_files_reads_the_plus_headers():
+    script = load_script("lint-all.py")
+    diff = "--- src\\a.py\n+++ src\\a.py\n@@\n-x\n+y\n--- b.py\n+++ b.py\n"
+    assert script.reformatted_files(diff) == ["src/a.py", "b.py"]
+    assert script.reformatted_files("") == []
 
 
 def test_a_deleted_path_is_dropped_rather_than_handed_to_ruff(monkeypatch, tmp_path):
