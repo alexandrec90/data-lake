@@ -30,8 +30,10 @@ table and an index probe per table, so a background `Surveyor` computes them eve
   manifest's `updated_at`.
 - **TimescaleDB** keeps a hypertable's rows in chunk tables under `_timescaledb_*`
   schemas, so the parent reads as empty and each compressed chunk as empty too. Those
-  schemas are hidden and the parent is given `hypertable_size` and
-  `approximate_row_count` instead.
+  schemas are hidden and the parent is given `hypertable_size`, and rows summed over its
+  chunks, a compressed one's from its batches' own counts (`compressed_rows`). Its
+  "updated", when the column is the time it is partitioned on, is read from its newest
+  chunk holding a row rather than across every compressed one.
 
 devkit's dashboard gateway (`devkit.dashboards` in its `projects.toml`) runs this on a port
 it picks and stops it when idle:
@@ -347,9 +349,45 @@ def _postgres_sizes(connection: Any) -> Sized:
     }
 
 
-def _hypertables(engine: Any) -> Sized:
-    """`(rows, bytes)` of every TimescaleDB hypertable, chunks and compression included;
-    empty where the extension is not installed or will not say."""
+@dataclass(frozen=True)
+class Hypertable:
+    """A TimescaleDB hypertable as its chunks add up.
+
+    `chunks` are each chunk's `(schema, name)`, newest time range first, and
+    `time_column` is what they are partitioned on.
+    """
+
+    rows: int | None
+    bytes: int | None
+    time_column: str | None = None
+    chunks: tuple[tuple[str, str], ...] = ()
+
+
+_CHUNKS = (
+    "SELECT ch.hypertable_schema, ch.hypertable_name, ch.primary_dimension, "
+    "ch.chunk_schema, ch.chunk_name, s.n_live_tup, k.reltuples, pg_relation_size(k.oid), "
+    "cc.schema_name, cc.table_name "
+    "FROM timescaledb_information.chunks ch "
+    "JOIN pg_namespace ns ON ns.nspname = ch.chunk_schema "
+    "JOIN pg_class k ON k.relnamespace = ns.oid AND k.relname = ch.chunk_name "
+    "LEFT JOIN pg_stat_user_tables s ON s.relid = k.oid "
+    "JOIN _timescaledb_catalog.chunk c "
+    "ON c.schema_name = ch.chunk_schema AND c.table_name = ch.chunk_name "
+    "LEFT JOIN _timescaledb_catalog.chunk cc ON cc.id = c.compressed_chunk_id "
+    "ORDER BY ch.hypertable_schema, ch.hypertable_name, "
+    "ch.range_end DESC NULLS LAST, ch.range_end_integer DESC NULLS LAST"
+)
+
+
+def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
+    """Every TimescaleDB hypertable, its rows and bytes over all its chunks, compression
+    included; empty where the extension is not installed or will not say.
+
+    The rows are each chunk's own estimate plus `compressed_rows` of its compressed
+    tables. `approximate_row_count` is the fallback only: it reads the counts recorded
+    when each chunk was compressed, which recompression leaves stale, and on 2026-12-19
+    it gave ibkr_trader's `price_bars` 699,178 rows of 6,537,115.
+    """
     from sqlalchemy import text
 
     try:
@@ -359,7 +397,7 @@ def _hypertables(engine: Any) -> Sized:
             ).first()
             if installed is None:
                 return {}
-            rows = connection.execute(
+            sizes = connection.execute(
                 text(
                     "SELECT hypertable_schema, hypertable_name, "
                     "hypertable_size(r), approximate_row_count(r) FROM ("
@@ -367,16 +405,73 @@ def _hypertables(engine: Any) -> Sized:
                     " || '.' || quote_ident(hypertable_name))::regclass AS r "
                     "FROM timescaledb_information.hypertables) h"
                 )
-            )
-            return {
-                (schema, name): (
-                    None if count is None else int(count),
-                    None if size is None else int(size),
-                )
-                for schema, name, size, count in rows
-            }
+            ).all()
+            chunks = connection.execute(text(_CHUNKS)).all()
     except _database_errors():  # an old TimescaleDB without these: the parents' own sizes
         return {}
+    found: dict[tuple[str, str], Hypertable] = {}
+    for schema, name, size, approximate in sizes:
+        own = [row for row in chunks if (row[0], row[1]) == (schema, name)]
+        found[(schema, name)] = Hypertable(
+            hypertable_rows(engine, own, approximate),
+            None if size is None else int(size),
+            own[0][2] if own else None,
+            tuple((row[3], row[4]) for row in own),
+        )
+    return found
+
+
+def hypertable_rows(engine: Any, chunks: Sequence[Sequence[Any]], approximate: Any) -> int | None:
+    """One hypertable's rows: each chunk's own estimate plus its compressed table's
+    batches, or TimescaleDB's `approximate` when either is unknown.
+
+    `chunks` are rows of `_CHUNKS`: `n_live_tup`, `reltuples` and heap bytes at 5 to 7,
+    the compressed table's schema and name at 8 and 9.
+    """
+    heaps = [estimate_rows(row[5], row[6], row[7]) for row in chunks]
+    packed = compressed_rows(engine, [(row[8], row[9]) for row in chunks if row[9] is not None])
+    if packed is None or None in heaps:
+        return None if approximate is None else int(approximate)
+    return packed + sum(h for h in heaps if h is not None)
+
+
+def updated_chunks(hypertable: Hypertable | None, column_name: str) -> tuple[tuple[str, str], ...]:
+    """The chunks `latest` reads `column_name` from, newest first: a hypertable's, when the
+    column is the time it is partitioned on. Any other column's newest value can sit in
+    any chunk, so the table is read whole."""
+    if hypertable is None or column_name != hypertable.time_column:
+        return ()
+    return hypertable.chunks
+
+
+def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | None:
+    """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when that
+    takes past `UPDATED_MS` or the database refuses.
+
+    A compressed row is a batch of up to a thousand that records how many it packs in
+    `_ts_meta_count`, so the sum reads only the small compressed tables and decompresses
+    nothing: 1.2 s over `price_bars`'s 791, where `count(*)` takes 4.
+    """
+    from sqlalchemy import column, func, select, table, text, union_all
+
+    if not tables:
+        return 0
+    batches = [
+        select(
+            func.sum(table(name, column("_ts_meta_count"), schema=schema).c._ts_meta_count).label(
+                "n"
+            )
+        )
+        for schema, name in tables
+    ]
+    packed = union_all(*batches).subquery()
+    try:
+        with engine.connect() as connection:
+            connection.execute(text(f"SET LOCAL statement_timeout = {int(UPDATED_MS)}"))
+            total = connection.execute(select(func.sum(packed.c.n))).scalar()
+    except _database_errors():  # too slow or refused: the caller's estimate stands
+        return None
+    return int(total or 0)
 
 
 def updated_column(inspector: Any, schema: str, name: str, rows: int | None) -> Any:
@@ -418,18 +513,34 @@ def updated_column(inspector: Any, schema: str, name: str, rows: int | None) -> 
 
 
 def latest(
-    engine: Any, schema: str, name: str, column_name: str, column_type: Any
+    engine: Any,
+    schema: str,
+    name: str,
+    column_name: str,
+    column_type: Any,
+    chunks: Sequence[tuple[str, str]] = (),
 ) -> datetime | None:
     """The newest value of one column, in UTC; None when it is empty, or takes longer than
-    `UPDATED_MS` to read, or the database refuses."""
+    `UPDATED_MS` to read, or the database refuses.
+
+    `chunks` are a hypertable's, newest time range first, when the column is the one they
+    are partitioned on: its newest value is then in the newest chunk holding any row, and
+    reading that one never touches the compressed rest. The max over the whole of
+    ibkr_trader's `price_bars` took 0.7 to 5.6 s and so showed as "?".
+    """
     from sqlalchemy import column, func, select, table, text
 
-    target = table(name, column(column_name, column_type), schema=schema)
+    sources = list(chunks) or [(schema, name)]
+    value = None
     try:
         with engine.connect() as connection:
             if engine.dialect.name == "postgresql":
                 connection.execute(text(f"SET LOCAL statement_timeout = {int(UPDATED_MS)}"))
-            value = connection.execute(select(func.max(target.c[column_name]))).scalar()
+            for source_schema, source_name in sources:
+                target = table(source_name, column(column_name, column_type), schema=source_schema)
+                value = connection.execute(select(func.max(target.c[column_name]))).scalar()
+                if value is not None:
+                    break
     except _database_errors():  # a timeout is an unknown date, not a broken page
         return None
     if not isinstance(value, datetime):
@@ -465,13 +576,16 @@ def list_tables(engine: Any) -> list[TableInfo]:
                 )
                 for s, n in names
             }
-    if postgres:
-        sized.update(_hypertables(engine))
+    hypertables = _hypertables(engine) if postgres else {}
+    sized.update({key: (h.rows, h.bytes) for key, h in hypertables.items()})
     tables = []
     for s, n in names:
         rows, size = sized.get((s, n), (None, None))
         chosen = updated_column(inspector, s, n, rows)
-        updated = latest(engine, s, n, *chosen) if chosen else None
+        updated = None
+        if chosen:
+            chunks = updated_chunks(hypertables.get((s, n)), chosen[0])
+            updated = latest(engine, s, n, *chosen, chunks=chunks)
         tables.append(TableInfo(s, n, rows, size, updated, chosen[0] if chosen else None))
     return tables
 

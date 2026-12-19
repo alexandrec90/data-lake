@@ -1,0 +1,24 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# Written by the robo QA session that failed #176 on 2026-12-19. #176 promised that
+# ibkr_trader's `price_bars`, a TimescaleDB hypertable whose rows sit in compressed chunks,
+# would stop reading as empty on the lake dashboard and show its rows and last update.
+# This reads the row the owner sees and compares it with the database itself.
+
+request = "TimescaleDB internals are hidden. ibkr_trader keeps price_bars as a hypertable. Its rows live in chunk tables under the _timescaledb_* schemas, so the parent read as 0 rows, and each of the 791 compressed chunks read as 0 too. ... price_bars now shows approximate_row_count and hypertable_size. ... On a table over a million rows, an indexed column is preferred, so the read is one index probe rather than a full scan. (PR #176)"
+symptom = "On http://127.0.0.1:8791/db/ibkr_trader, two survey rounds (12:30:59 and 12:36:54 UTC) showed price_bars at 699,178 rows while SELECT count(*) FROM price_bars returned 6,537,115, and its updated column read '?' in both while max(ts) was 2026-12-19 00:00."
+asked = "2026-12-19"
+on = "DESKTOP-B9FC8VP"
+
+run = [
+  '"{python}" "{checkout}\checks\dashboard_hypertable.py" --env "{home}\vs-code\ibkr_trader\.env"',
+]
+
+# Postgres row counts are estimates on the page; within a tenth of the real count.
+[measure.rows_error_pct]
+max = 10
+
+# The shown date is the newest ts as of the last survey (every 5 minutes); price_bars
+# takes daily bars, so one new day may land between the survey and this read.
+[measure.updated_lag_hours]
+max = 24
