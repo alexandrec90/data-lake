@@ -1,8 +1,8 @@
 {
-  "devkit_tag": "v0.11.146",
+  "devkit_tag": "v0.11.147",
   "files": {
     ".claude/engineering-evidence.md": "7e1430d9544702bf820d0d79aaa39be4bb7e8ef870be826c6916bcbc14db316b",
-    ".claude/fixer.md": "5ae8424b00f2ed645acd948c04efed0013dbd473d6f09c05ca2fc3600e925389",
+    ".claude/fixer.md": "ed85ec6b81ea475e595521041b5069148d067e2c62093fc80a3465731cb989f2",
     ".claude/hooks/session-start.sh": "b24d6984809d5ae04ef36aa16a1dea0fbfd11c6b2f70c7d2ed3c935e312a4de2",
     ".claude/rules/authoring.md": "6b2ac11c4fbfe094c1c7b4fa64406d8a5af6fef57467090848c3983dd076ea11",
     ".claude/rules/dashboards.md": "a310446535f8dcc4e170e88e3e85b5df249f323adc6426f19124519212220813",
