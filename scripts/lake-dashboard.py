@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import importlib
 import json
 import sys
 import threading
@@ -74,6 +75,10 @@ STATEMENT_MS = 15_000
 # database that never answers holds only its own row of the index.
 SURVEY_SECONDS = 300
 SURVEY_WORKERS = 4
+# What the workers and the page requests import on first use, imported once by
+# `warm_imports` before any of those threads runs. `data_lake.archive.store` pulls in
+# `sqlalchemy.orm` through `data_lake`, and botocore is the archive's S3 client.
+WARM_MODULES = ("sqlalchemy", "sqlalchemy.orm", "data_lake.archive.store", "botocore.exceptions")
 # A page still waiting on its first survey reloads itself this often.
 REFRESH_SECONDS = 3
 # One table's "last updated" may take this long; past it the table shows "?".
@@ -278,6 +283,29 @@ def _archive_errors() -> tuple[type[BaseException], ...]:
     return (*errors, BotoCoreError, ClientError)
 
 
+def warm_imports(modules: Iterable[str] = WARM_MODULES) -> None:
+    """Import `modules` on the calling thread, before any worker or request thread runs.
+
+    Python locks each module while it imports it, so threads importing one package for the
+    first time at once can deadlock on its locks, and Python breaks that by handing one
+    thread the half-run module. The dashboard woken at 08:50 on 2026-12-19 lost that race:
+    its first page request and four survey workers each imported SQLAlchemy at once, and
+    every database and archive showed `ImportError: cannot import name 'AdaptedConnection'
+    from partially initialized module 'sqlalchemy.engine'` until the next round. A module
+    that is not installed is skipped: the survey that needs it reports it.
+    """
+    for name in modules:
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            continue
+
+
+# Held while an engine or a store is made: those import a database driver or boto3 on
+# first use, which `warm_imports` cannot name, since they depend on each source's URL.
+_OPENING = threading.Lock()
+
+
 # --- reading a database ----------------------------------------------------------------
 
 
@@ -300,7 +328,8 @@ def shown_schema(schema: str) -> bool:
 
 
 def open_engine(url: str) -> Any:
-    """A pool-less engine whose Postgres sessions are read-only and time-bounded."""
+    """A pool-less engine whose Postgres sessions are read-only and time-bounded, made under
+    `_OPENING` because `create_engine` imports the URL's dialect and driver."""
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
     from sqlalchemy.pool import NullPool
@@ -311,7 +340,8 @@ def open_engine(url: str) -> Any:
             "connect_timeout": CONNECT_SECONDS,
             "options": (f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_MS}"),
         }
-    return create_engine(url, poolclass=NullPool, connect_args=connect_args)
+    with _OPENING:
+        return create_engine(url, poolclass=NullPool, connect_args=connect_args)
 
 
 def estimate_rows(live: int | None, reltuples: float | None, heap_bytes: int | None) -> int | None:
@@ -695,9 +725,12 @@ def preview_dataset(
 
 
 def open_store(settings: EnvArchive) -> Any:
+    """The archive's store, made under `_OPENING`: an S3 store imports boto3 and makes its
+    client on first use."""
     from data_lake.archive.store import store_from_settings
 
-    return store_from_settings(settings)
+    with _OPENING:
+        return store_from_settings(settings)
 
 
 # --- the worker ------------------------------------------------------------------------
@@ -845,6 +878,9 @@ class Surveyor:
             self._wake.wait(self.interval)
 
     def start(self) -> Surveyor:
+        """Start the rounds. `main` calls this before serving, so `warm_imports` runs on its
+        thread before any worker or page request can import."""
+        warm_imports()
         self._thread = threading.Thread(target=self._loop, name="lake-surveyor", daemon=True)
         self._thread.start()
         return self

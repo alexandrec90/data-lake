@@ -1209,3 +1209,92 @@ def test_main_needs_a_port():
     with pytest.raises(SystemExit) as exited:
         dash.main([])
     assert exited.value.code == 2
+
+
+# A woken dashboard's first moments, in an interpreter that has imported nothing yet: once
+# the surveyor starts, a page request and the survey workers reach SQLAlchemy at the same
+# moment. Threads switch every microsecond, so any first import they share overlaps.
+FIRST_ROUND = """
+import importlib.util, sys, threading
+sys.setswitchinterval(1e-6)
+spec = importlib.util.spec_from_file_location("lake_dashboard", sys.argv[1])
+dash = sys.modules["lake_dashboard"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dash)
+assert "sqlalchemy" not in sys.modules, "the script imported SQLAlchemy at import"
+url = f"sqlite:///{sys.argv[2]}/lake.sqlite"
+archive = dash.EnvArchive(archive_backend="local", archive_local_dir=sys.argv[2])
+surveyor = dash.Surveyor().start()
+failures = [f"not imported by start: {name}" for name in
+            ("sqlalchemy", "sqlalchemy.orm", "data_lake.archive.store")
+            if name not in sys.modules]
+# What a page request and each survey worker import first, all at the same moment.
+entries = {
+    "page": lambda: dash.safe_url(url),
+    "errors": dash._database_errors,
+    "database": lambda: dash.open_engine(url),
+    "archive": lambda: dash.open_store(archive),
+}
+gate = threading.Barrier(len(entries))
+def run(name, entry):
+    gate.wait()
+    try:
+        entry()
+    except Exception as exc:
+        failures.append(f"{name}: {exc!r}")
+threads = [threading.Thread(target=run, args=item) for item in entries.items()]
+for thread in threads:
+    thread.start()
+for thread in threads:
+    thread.join()
+surveyor.stop()
+print("\\n".join(failures))
+"""
+
+
+def test_a_first_round_imports_sqlalchemy_without_racing_itself(tmp_path):
+    """The dashboard woken at 08:50 on 2026-12-19 showed every database and archive as
+    `ImportError: cannot import name 'AdaptedConnection' from partially initialized module
+    'sqlalchemy.engine'` for its whole first round, five minutes: the request rendering
+    the page and the four survey workers each imported SQLAlchemy for the first time at
+    once, and Python breaks such an import deadlock by handing one thread the half-run
+    module. The acceptance check, which wakes the dashboard, gave up waiting at 300 s.
+
+    The race needs an interpreter that has imported nothing, so it runs in a fresh one.
+    Before `Surveyor.start` imported SQLAlchemy first, the same four entry points racing
+    there failed this way in every one of a dozen runs.
+    """
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-c", FIRST_ROUND, str(Path(dash.__file__)), tmp_path.as_posix()],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == "", done.stdout
+
+
+def test_warm_imports_leaves_a_missing_module_to_the_survey_that_needs_it(monkeypatch):
+    imported: list[str] = []
+
+    def fake_import(name: str):
+        imported.append(name)
+        if name == "not_installed":
+            raise ModuleNotFoundError(name)
+
+    monkeypatch.setattr(dash.importlib, "import_module", fake_import)
+    dash.warm_imports(("not_installed", "sqlalchemy"))
+    assert imported == ["not_installed", "sqlalchemy"]
+
+
+def test_surveyor_start_warms_imports_before_its_thread(monkeypatch):
+    calls: list[str] = []
+    monkeypatch.setattr(dash, "warm_imports", lambda: calls.append("warm"))
+    surveyor = dash.Surveyor(interval=60)
+    monkeypatch.setattr(surveyor, "_loop", lambda: calls.append("loop"))
+    surveyor.start()
+    surveyor.stop()
+    assert calls == ["warm", "loop"]
