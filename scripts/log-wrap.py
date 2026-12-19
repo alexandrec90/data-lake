@@ -480,6 +480,11 @@ def write_artifact(root: Path, name: str, body: str, since: float = 0.0) -> Path
     run began -- that content cannot be the report this run is retracting. A failure
     body is never held back: the last failure to finish is the one worth keeping, and
     the terminal still holds the other one.
+
+    `since` must be a reading of the filesystem's clock (`artifact_stamp`,
+    `close_progress`), never `time.time()`: Windows dates a file from a tick-based clock
+    that drifts either side of the precise one, so a failure written just before a run
+    began could read as written after it, and a retry run at once kept it (d770b03a).
     """
     path = root / LOGS_DIR / f"{name}.log"
     try:
@@ -490,6 +495,16 @@ def write_artifact(root: Path, name: str, body: str, since: float = 0.0) -> Path
     except OSError:
         return None
     return path
+
+
+def artifact_stamp(root: Path, name: str) -> float:
+    """`logs/<name>.log`'s mtime as a run starts, the `since` a run that writes no
+    progress file hands `write_artifact`; below any mtime when there is no file, so a
+    file another run writes meanwhile is held."""
+    try:
+        return (root / LOGS_DIR / f"{name}.log").stat().st_mtime
+    except OSError:
+        return -1.0
 
 
 def run_row(
@@ -630,16 +645,17 @@ def open_progress(root: Path, name: str, title: str, command: list[str]) -> IO[s
     return handle
 
 
-def close_progress(handle: IO[str] | None, started: float) -> float:
+def close_progress(handle: IO[str] | None, before: float) -> float:
     """Close what `open_progress` opened; the time `write_artifact` should take for this
-    run's own last word, so that only *another* run's newer write holds a retraction back."""
+    run's own last word, so that only *another* run's newer write holds a retraction back.
+    `before` (`artifact_stamp`) when there was no progress file to read it from."""
     if handle is None:
-        return started
+        return before
     handle.close()
     try:
         return Path(handle.name).stat().st_mtime
     except OSError:
-        return started
+        return before
 
 
 def stream(
@@ -775,19 +791,20 @@ def release(job: int | None) -> None:
 
 
 def execute(
-    title: str, command: list[str], always: bool, root: Path, started: float, run=None
+    title: str, command: list[str], always: bool, root: Path, before: float, run=None
 ) -> tuple[int, str, float]:
     """`(exit code, output, last progress write)` of one run of `command`.
 
-    `run(command)` stands in for `stream` when given, and writes no progress file, so its
-    last write is `started`. Otherwise a run a person clicked keeps a progress file while
-    it streams; an unattended one (`always`) has nobody to read it and keeps none."""
+    `before` is the artifact's stamp as the run starts (`artifact_stamp`). `run(command)`
+    stands in for `stream` when given, and writes no progress file, so its last write is
+    `before`. Otherwise a run a person clicked keeps a progress file while it streams; an
+    unattended one (`always`) has nobody to read it and keeps none."""
     if run is not None:
         code, output = run(command)
-        return code, output, started
+        return code, output, before
     progress = None if always else open_progress(root, slug(title), title, command)
     code, output = stream(command, child_env(unattended=always, title=title), progress)
-    return code, output, close_progress(progress, started)
+    return code, output, close_progress(progress, before)
 
 
 def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> int:
@@ -803,13 +820,16 @@ def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> i
     title, command, always = parsed
 
     started = time.time()
-    head = head_stamp(root or Path.cwd())
+    here = root or Path.cwd()
+    head = head_stamp(here)
     name = slug(title)
-    code, output, last_write = execute(title, command, always, root or Path.cwd(), started, run)
-    record_run(root or Path.cwd(), run_row(title, started, time.time(), code, output, always))
+    # The artifact's own stamp, not `started`: `write_artifact` compares it with an mtime.
+    before = artifact_stamp(here, name)
+    code, output, last_write = execute(title, command, always, here, before, run)
+    record_run(here, run_row(title, started, time.time(), code, output, always))
 
     path = write_artifact(
-        root or Path.cwd(),
+        here,
         name,
         artifact_body(title, command, code, output, always),
         since=last_write,
@@ -826,10 +846,10 @@ def main(argv: list[str] | None = None, run=None, root: Path | None = None) -> i
         # no retraction to hold back and the concurrency case `write_artifact` guards
         # cannot arise.
         body = artifact_body(title, command, code, output, always, kept=True)
-        kept = write_artifact(root or Path.cwd(), name + FAILED_SUFFIX, body)
-        archived = archive_artifact(root or Path.cwd(), name, body)
+        kept = write_artifact(here, name + FAILED_SUFFIX, body)
+        archived = archive_artifact(here, name, body)
         artifact = archived or artifact_ref(name, kept=kept is not None)
-        source = cause_source(output, root or Path.cwd())
+        source = cause_source(output, here)
         if always:
             await_path(source)
         failure = Failure(

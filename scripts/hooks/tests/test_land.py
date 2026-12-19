@@ -164,6 +164,28 @@ def test_a_change_merges_and_reaches_the_persons_checkout(world):
     assert sh(["git", "log", "-1", "--format=%s"], world.checkout) == "Add a greeting"
 
 
+def test_a_merge_tells_the_session_to_open_a_fresh_worktree(world, capsys):
+    """2026-12-18: a session whose tree was reaped after `/land` carried on in the main
+    checkout every tab shares. The merged line is what the session reads next, so it
+    names the remedy and the checkout to stay out of."""
+    (world.tree / "greeting.py").write_text("print('hi')\n", encoding="utf-8")
+    assert run_land(world, FakeGitHub(world)) == land.LANDED
+    said = capsys.readouterr().out
+    assert "merged." in said
+    assert "open a fresh worktree (EnterWorktree)" in said
+    assert (
+        f"Never carry on in {land.main_checkout(land.read_repo(world.tree, land.utf8_run), land.utf8_run)}"
+        in said
+    )
+
+
+def test_an_unmerged_outcome_says_nothing_about_a_fresh_worktree(world, capsys):
+    """Only a merge retires the branch: a conflict's tree is still the PR's."""
+    (world.tree / "greeting.py").write_text("print('hi')\n", encoding="utf-8")
+    assert run_land(world, FakeGitHub(world, queue="conflict")) == land.CONFLICT
+    assert "EnterWorktree" not in capsys.readouterr().out
+
+
 def test_a_file_nothing_could_read_is_said_and_never_pushed(world):
     """The session that wrote it is still here: it fixes the file and lands again."""
     broken = world.tree / "greeting.py"

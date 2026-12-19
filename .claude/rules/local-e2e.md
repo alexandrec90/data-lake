@@ -102,7 +102,7 @@ never from the code you are about to change:
 | `[measure.<name>]` | the pass condition, as numbers: `max`, `min`, `below`, `above` |
 | `on` | the hostname, when only one machine can measure it; above the first `[measure]` table, like every key but the bounds |
 | `owner_switch` | for what the owner may switch off on purpose: commands printing `on = 0` while it is off, `on = 1` while on; off, the check is neither measured nor red |
-| `case` | for a symptom only the owner's own use brings about: the `[measure.<name>]`, bounded by `min`, that counts it. While that count alone is short, the check waits, red only once the symptom shows or two weeks pass |
+| `case` | for a symptom only the owner's own use brings about: the `[measure.<name>]`, bounded by `min`, that counts it. While that count alone is short, the check waits, red only once the symptom shows or two weeks pass. Any other bound that is short is red at once, so put no `min` on a second count of the same use |
 
 The same job hands each new or edited check to a checker session (devkit's
 `scripts/acceptance.py`). That session sees only the request and the check, measures it,
