@@ -648,3 +648,15 @@ class TestCutOff:
             raise AssertionError("probed")
 
         assert not events.cut_off("exit 2: boom", lookup=never)
+
+    def test_a_missing_file_is_no_lookup_that_failed(self):
+        """Run 50386000139: `FileNotFoundError` holds `enotfound` mid-word, so a program
+        off PATH probed github.com, and a runner slow to answer filed it as offline."""
+        said = "FileNotFoundError: [WinError 2] The system cannot find the file specified"
+
+        def never(host, port):
+            raise AssertionError("probed")
+
+        assert not events.says_unresolved(said)
+        assert not events.cut_off(said, lookup=never)
+        assert events.says_unresolved("npm error code ENOTFOUND"), "Node's own code still is"

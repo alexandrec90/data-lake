@@ -258,11 +258,8 @@ def test_the_artifact_lands_under_logs_in_the_cwd(tmp_path):
 def test_a_pass_clears_what_the_last_failure_left(tmp_path):
     """The whole reason the artifact is written on success too.
 
-    `_aged` because the retraction is now decided by comparing the file's mtime against
-    this run's start, and a file written microseconds earlier is not reliably *older*:
-    Windows dates a file from the tick-based system clock, which drifts either side of
-    the precise one `time.time()` reads. An hour makes the intended case -- a failure
-    left by an earlier run -- the one the test actually sets up.
+    `_aged` makes the intended case -- a failure left by an earlier run -- plainly the
+    one set up; a file dated ahead of the run is the next test's case.
     """
     _aged(lw.write_artifact(tmp_path, "ship-sweep", "an old failure\n"), 3600)
     assert lw.main(["Ship: Sweep", "--", "x"], run=lambda _c: (0, "fine"), root=tmp_path) == 0
@@ -322,16 +319,29 @@ def test_a_wrapped_pass_dates_itself_from_before_the_command_ran(tmp_path):
 
     def run(_command):
         path.parent.mkdir(parents=True, exist_ok=True)
-        # A file's mtime is taken from the system clock, which on Windows advances on a
-        # ~15ms tick, while `time.time()` does not -- so a file written in the same tick
-        # as the stamp can be dated *before* it. Spending a few ticks here is what makes
-        # "written after main started" true of the timestamps and not just of the order.
-        time.sleep(0.05)
         path.write_text("a concurrent failure\n", encoding="utf-8")
         return 0, "fine"
 
     assert lw.main(["T", "--", "x"], run=run, root=tmp_path) == 0
     assert path.read_text(encoding="utf-8") == "a concurrent failure\n"
+
+
+def test_a_pass_retracts_a_failure_the_filesystem_clock_dated_ahead_of_it(tmp_path):
+    """d770b03a: a click retried at once found its earlier failure dated *after* its
+    own start -- Windows dates a file from a tick-based clock that drifts either side of
+    `time.time()` -- and held back the retraction as another run's. The guard compares
+    the file against its own stamp at the run's start, one clock on both sides."""
+    path = lw.write_artifact(tmp_path, "t", "the last run's failure\n")
+    ahead = time.time() + 3600
+    os.utime(path, (ahead, ahead))
+    assert lw.main(["T", "--", "x"], run=lambda _c: (0, "fine"), root=tmp_path) == 0
+    assert path.read_text(encoding="utf-8") == ""
+
+
+def test_the_stamp_of_a_missing_artifact_holds_back_any_later_write(tmp_path):
+    assert lw.artifact_stamp(tmp_path, "t") < 0
+    path = lw.write_artifact(tmp_path, "t", "x\n")
+    assert lw.artifact_stamp(tmp_path, "t") == path.stat().st_mtime
 
 
 def test_an_unwritable_logs_directory_does_not_change_the_exit_code(tmp_path):
@@ -1139,6 +1149,9 @@ def test_an_unattended_run_waits_for_the_upgrade_that_took_its_program(
     """e22aeb74: Ship crashed a second after it started, while Git's installer still ran,
     so a single look found `git` missing and filed it. A clicked run holds no terminal."""
     ledger = _ledger(tmp_path, monkeypatch)
+    # A runner whose DNS is slow: `FileNotFoundError` once read as a failed lookup there.
+    events = load_module("scripts/hooks/harness_events.py")
+    monkeypatch.setattr(events, "resolves", lambda **_: False)
     slept = []
     # The wrapper's own `time`, never the shared module's `sleep`: `subprocess` polls a child
     # through that one on POSIX, so a slow `git` in `head_stamp` was counted as this wait.

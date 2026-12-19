@@ -269,9 +269,12 @@ git rev-parse origin/main:./.devkit.toml  → the blob
 ```
 
 Spell the path `./.name`, or issue it through the PowerShell tool, which has no such
-layer. `MSYS_NO_PATHCONV=1` in the agent env was proposed and is not the fix: it also
-stops `$HOME` becoming `C:/Users/…` for a native program, and `$HOME` is the spelling the
-isolation guard above requires.
+layer. `MSYS2_ARG_CONV_EXCL` in `.claude/settings.json` exempts revs opening `origin/`,
+`upstream/` or `refs/`, so only another rev needs the `./` spelling
+(`feature/x:./.devkit.toml`). A container's `/tmp/x` becomes `C:/…/Temp/x` the same way:
+prefix `docker exec` with `MSYS_NO_PATHCONV=1`. Setting it in the agent env was
+proposed and is not the fix: it also stops `$HOME` becoming `C:/Users/…` for a native
+program, and `$HOME` is the spelling the isolation guard above requires.
 
 ## Why capped Bash is a blocklist, not a proof obligation
 
@@ -381,3 +384,6 @@ With no `assert`, nothing fails at all. A d2-trader session on 2026-11-06 (ledge
 search text the file did not hold, `replace` changed nothing, and it took three more
 heredocs to see why. That session was typed by a person, so it had the rule and not
 `agent_tabs.FILE_WRITES`, which only a launch through devkit carries.
+
+Edit has a quirk of its own: it drops `new_string`'s trailing space but not
+`old_string`'s, turning `x = 1` into `y =1`: end both on a non-space character.

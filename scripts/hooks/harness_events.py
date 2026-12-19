@@ -47,6 +47,7 @@ import contextlib
 import datetime as _dt
 import os
 import platform
+import re
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -483,6 +484,9 @@ UNRESOLVED_SAYS = (
     # "check your internet connection or https://githubstatus.com".
     "check your internet connection",
 )
+# Each said as whole words: `FileNotFoundError` holds `enotfound` mid-word, and a program
+# off PATH was probed as an outage and filed as one on a runner slow to answer.
+_UNRESOLVED_WORDS = re.compile("|".join(rf"\b{re.escape(said)}\b" for said in UNRESOLVED_SAYS))
 # The name `resolves` looks up: every job the ledger hears from fetches from it.
 PROBE_HOST = "github.com"
 # `getaddrinfo` takes no timeout, and a resolver that answers nothing holds it for the
@@ -498,8 +502,7 @@ PROBE_UNRESOLVED = f"could not resolve host: {PROBE_HOST}"
 
 def says_unresolved(text: str) -> bool:
     """Whether `text` reports a name that could not be looked up (`UNRESOLVED_SAYS`)."""
-    lowered = text.lower()
-    return any(said in lowered for said in UNRESOLVED_SAYS)
+    return _UNRESOLVED_WORDS.search(text.lower()) is not None
 
 
 def resolves(host: str = PROBE_HOST, lookup=None, seconds: float = PROBE_SECONDS) -> bool:

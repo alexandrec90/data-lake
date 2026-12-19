@@ -23,7 +23,8 @@ in the person's own checkout, with nobody asked to merge anything. The owner's d
    the queue merges it after. Nothing here rebases or waits on a person.
 6. Once merged, the checkout the worktrees hang off fast-forwards to the merge, when it
    sits clean on the default branch -- or on the `land/` branch this run moved it to,
-   which it leaves for the default branch first.
+   which it leaves for the default branch first. The line it prints then tells the
+   session to open a fresh worktree before its next change (`NEXT_CHANGE`).
 
 Vendored from devkit (`sync-devkit.py`'s MANIFEST), stdlib only, and everything it asks
 GitHub goes through `gh`. Tested in `scripts/hooks/tests/test_land.py`.
@@ -61,6 +62,18 @@ BRANCH_PREFIX = "land/"
 # Read by no current `git_policy`, which runs no framework; set for a machine whose hooks
 # were installed from a tag that still ran it at the commit and the push.
 SKIP_ENV = {"DEVKIT_SKIP_PRE_COMMIT_FRAMEWORK": "1"}
+
+# Said after every merge. The harness reaps a merged session tree, and a session that
+# carries on without one goes to the checkout every tab of the project shares: on
+# 2026-12-18 an agent-terminal session cut a branch there and left 27 uncommitted files.
+# Said here rather than kept from the reaper, because the tree is spent either way: its
+# branch is retired (`git_policy` refuses a commit on it), so the next change needs a new
+# tree off the default branch whatever becomes of this one.
+NEXT_CHANGE = (
+    "Before the next change, open a fresh worktree (EnterWorktree): this one's branch "
+    "is retired and the harness reaps the tree. Never carry on in {checkout}, which "
+    "every session on this project shares."
+)
 
 LANDED = "landed"
 GATED = "waits-for-gate"
@@ -411,7 +424,9 @@ def land(
     outcome = merge_it(repo, number, merger, run, sleep, clock)
     url = f"https://github.com/{repo.slug}/pull/{number}"
     if outcome == LANDED:
-        print(f"{url} merged. {sync_checkout(repo, run, branch)}.")
+        synced = sync_checkout(repo, run, branch)
+        next_change = NEXT_CHANGE.format(checkout=main_checkout(repo, run))
+        print(f"{url} merged. {synced}.\n{next_change}")
     elif outcome == CONFLICT:
         print(f"{url} conflicts: the fix pass resolves it, and it merges itself after.")
     else:
