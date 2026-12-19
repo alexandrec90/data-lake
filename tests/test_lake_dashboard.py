@@ -367,6 +367,52 @@ def test_when_is_iso_to_the_second_and_blank_for_none():
     assert dash.when(None) == ""
 
 
+STAMP = datetime(2026, 7, 1, 9, 30, 15, tzinfo=UTC)
+
+
+def test_updated_cell_names_its_column_on_hover_and_marks_an_unknown():
+    assert dash.updated_cell(STAMP) == "<td>2026-07-01T09:30:15+00:00</td>"
+    assert dash.updated_cell(STAMP, "fetched_<at>") == (
+        '<td title="newest fetched_&lt;at&gt;">2026-07-01T09:30:15+00:00</td>'
+    )
+    assert dash.updated_cell(None, "fetched_at") == '<td title="newest fetched_at">?</td>'
+
+
+def test_summary_cells_counts_sizes_and_dates_a_database_survey():
+    tables = (
+        dash.TableInfo("public", "a", 5, updated=datetime(2026, 6, 1, tzinfo=UTC)),
+        dash.TableInfo("public", "b", 7, updated=STAMP),
+    )
+    cells = dash.summary_cells(dash.DatabaseSurvey(STAMP, tables, 2048))
+    assert cells == (
+        '<td class="num">2</td><td class="num">2.0 KB</td><td>2026-07-01T09:30:15+00:00</td>'
+    )
+
+
+def test_summary_cells_sums_an_archive_surveys_datasets():
+    datasets = (
+        dash.DatasetInfo("bars", 1, 1, None, None, STAMP, 1024),
+        dash.DatasetInfo("news", 1, 1, None, None, None, 1024),
+    )
+    cells = dash.summary_cells(dash.ArchiveSurvey(STAMP, datasets))
+    assert cells.startswith('<td class="num">2</td><td class="num">2.0 KB</td>')
+
+
+def test_summary_cells_before_a_survey_says_surveying():
+    assert dash.summary_cells(None) == f'<td class="num">{dash.PENDING}</td><td></td><td></td>'
+
+
+def test_summary_cells_of_a_failed_survey_spans_the_row_with_its_error():
+    cells = dash.summary_cells(dash.DatabaseSurvey(STAMP, error=RuntimeError("down <now>")))
+    assert cells.startswith('<td colspan="3" class="err">RuntimeError: down')
+    assert "<now>" not in cells
+
+
+def test_surveyed_at_says_when_the_survey_was_taken():
+    survey = dash.ArchiveSurvey(STAMP)
+    assert dash.surveyed_at(survey) == " \N{MIDDLE DOT} surveyed 2026-07-01T09:30:15+00:00"
+
+
 def test_error_block_names_the_type_and_escapes_the_message():
     block = dash.error_block(RuntimeError("bad <thing>"))
     assert block == '<p class="err">RuntimeError: bad &lt;thing&gt;</p>'
@@ -476,6 +522,21 @@ def test_the_surveyor_shows_a_bug_on_its_page_rather_than_dying(capsys):
     body = dash.render_database(db, surveyed(dash.Sources(databases=[db]), engine_for=broken))
     assert "TypeError: a bug in this script" in body
     assert "Traceback" in capsys.readouterr().err
+
+
+def test_a_bug_in_one_survey_leaves_the_rest_of_the_round_surveyed(tmp_path):
+    def engine_for(url):
+        if url == "sqlite:///broken":
+            raise TypeError("a bug in this script")
+        return dash.open_engine(url)
+
+    bad = dash.Database("bad", "sqlite:///broken")
+    good = dash.Database("good", sqlite_db(tmp_path / "app.db"))
+    surveyor = surveyed(dash.Sources(databases=[bad, good]), engine_for=engine_for)
+    assert isinstance(surveyor.database(bad).error, TypeError)
+    survey = surveyor.database(good)
+    assert survey.error is None
+    assert [t.name for t in survey.tables] == ["listings"]
 
 
 def test_render_table_shows_the_first_rows(tmp_path):
