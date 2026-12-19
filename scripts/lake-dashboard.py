@@ -13,8 +13,25 @@ through `store_from_settings` and `load_catalog`, the paths every consumer uses.
 
 **Read-only, and bound to loopback.** A Postgres session opens with
 `default_transaction_read_only` on and a statement timeout, a table is previewed only if the
-database itself listed it, and the server answers on 127.0.0.1 only. Row counts on Postgres
-are the planner's estimates (`pg_stat_user_tables`), so a page never scans a large table.
+database itself listed it, and the server answers on 127.0.0.1 only.
+
+**A request never surveys.** Table counts, sizes and "last updated" cost a round trip per
+table and an index probe per table, so a background `Surveyor` computes them every
+`SURVEY_SECONDS` and a page reads its last result; a source it has not reached yet draws as
+"surveying" and the page refreshes itself (`.claude/rules/dashboards.md`). What it shows:
+
+- **rows**: Postgres's estimate (`n_live_tup`, else `reltuples` from the last ANALYZE), so
+  nothing scans a large table; an exact count elsewhere.
+- **size**: `pg_total_relation_size` (table, indexes, TOAST) and `pg_database_size`; an
+  archive dataset's is the sum of its partition objects.
+- **updated**: Postgres keeps no write time per table, so it is the newest value of the
+  table's likeliest arrival column (`UPDATED_COLUMNS`, an indexed one first on a big
+  table), read under `UPDATED_MS`; the column is named on hover. An archive's is its
+  manifest's `updated_at`.
+- **TimescaleDB** keeps a hypertable's rows in chunk tables under `_timescaledb_*`
+  schemas, so the parent reads as empty and each compressed chunk as empty too. Those
+  schemas are hidden and the parent is given `hypertable_size` and
+  `approximate_row_count` instead.
 
 devkit's dashboard gateway (`devkit.dashboards` in its `projects.toml`) runs this on a port
 it picks and stops it when idle:
@@ -31,9 +48,12 @@ import argparse
 import html
 import json
 import sys
+import threading
+import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Literal
@@ -48,8 +68,35 @@ CELL_CHARS = 160
 CONNECT_SECONDS = 5
 STATEMENT_MS = 15_000
 
-# Schemas a database keeps for itself, never shown.
+# The worker: a full round every SURVEY_SECONDS, SURVEY_WORKERS sources at once, so one
+# database that never answers holds only its own row of the index.
+SURVEY_SECONDS = 300
+SURVEY_WORKERS = 4
+# A page still waiting on its first survey reloads itself this often.
+REFRESH_SECONDS = 3
+# One table's "last updated" may take this long; past it the table shows "?".
+UPDATED_MS = 5_000
+# Above this many rows a table's "last updated" column is chosen indexed-first, since
+# reading the max of an unindexed column scans the table.
+SCAN_ROWS = 1_000_000
+# The columns that say when a row arrived, the likeliest first.
+UPDATED_COLUMNS = (
+    "fetched_at",
+    "last_seen_at",
+    "updated_at",
+    "ingested_at",
+    "inserted_at",
+    "created_at",
+    "first_seen_at",
+    "published_at",
+    "ts",
+    "timestamp",
+)
+
+# Schemas a database keeps for itself, never shown: Postgres's own, and TimescaleDB's,
+# whose chunk tables hold a hypertable's rows and would read as hundreds of empty tables.
 SYSTEM_SCHEMAS = frozenset({"information_schema", "pg_catalog", "pg_toast"})
+HIDDEN_SCHEMA_PREFIXES = ("pg_", "_timescaledb", "timescaledb_")
 
 ARCHIVE_KEYS = (
     "ARCHIVE_BACKEND",
@@ -233,10 +280,17 @@ class TableInfo:
     schema: str
     name: str
     rows: int | None
+    bytes: int | None = None
+    updated: datetime | None = None
+    updated_column: str | None = None
 
     @property
     def label(self) -> str:
         return self.name if self.schema in ("public", "main") else f"{self.schema}.{self.name}"
+
+
+def shown_schema(schema: str) -> bool:
+    return schema not in SYSTEM_SCHEMAS and not schema.startswith(HIDDEN_SCHEMA_PREFIXES)
 
 
 def open_engine(url: str) -> Any:
@@ -254,38 +308,186 @@ def open_engine(url: str) -> Any:
     return create_engine(url, poolclass=NullPool, connect_args=connect_args)
 
 
-def _estimates(connection: Any) -> dict[tuple[str, str], int]:
+def estimate_rows(live: int | None, reltuples: float | None, heap_bytes: int | None) -> int | None:
+    """A Postgres table's row count without scanning it.
+
+    `n_live_tup` is the running count, but it is lost on a crash or an unclean shutdown
+    and reads 0 until the table is written again; `reltuples` survives, as of the last
+    ANALYZE, and is -1 for a table never analyzed. A table with no heap pages is empty.
+    None when nothing says.
+    """
+    if live:
+        return int(live)
+    if reltuples is not None and reltuples > 0:
+        return int(reltuples)
+    if heap_bytes == 0 or reltuples == 0:
+        return 0
+    return None
+
+
+Sized = dict[tuple[str, str], tuple[int | None, int | None]]
+
+
+def _postgres_sizes(connection: Any) -> Sized:
+    """`(rows, bytes)` of every ordinary table, from the catalog alone."""
     from sqlalchemy import text
 
     rows = connection.execute(
-        text("SELECT schemaname, relname, n_live_tup FROM pg_stat_user_tables")
+        text(
+            "SELECT n.nspname, c.relname, s.n_live_tup, c.reltuples, "
+            "pg_total_relation_size(c.oid), pg_relation_size(c.oid) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
+            "WHERE c.relkind = 'r'"
+        )
     )
-    return {(schema, name): int(count) for schema, name, count in rows}
+    return {
+        (schema, name): (estimate_rows(live, reltuples, heap), int(total))
+        for schema, name, live, reltuples, total, heap in rows
+    }
+
+
+def _hypertables(engine: Any) -> Sized:
+    """`(rows, bytes)` of every TimescaleDB hypertable, chunks and compression included;
+    empty where the extension is not installed or will not say."""
+    from sqlalchemy import text
+
+    try:
+        with engine.connect() as connection:
+            installed = connection.execute(
+                text("SELECT 1 FROM pg_extension WHERE extname = 'timescaledb'")
+            ).first()
+            if installed is None:
+                return {}
+            rows = connection.execute(
+                text(
+                    "SELECT hypertable_schema, hypertable_name, "
+                    "hypertable_size(r), approximate_row_count(r) FROM ("
+                    "SELECT hypertable_schema, hypertable_name, (quote_ident(hypertable_schema)"
+                    " || '.' || quote_ident(hypertable_name))::regclass AS r "
+                    "FROM timescaledb_information.hypertables) h"
+                )
+            )
+            return {
+                (schema, name): (
+                    None if count is None else int(count),
+                    None if size is None else int(size),
+                )
+                for schema, name, size, count in rows
+            }
+    except _database_errors():  # an old TimescaleDB without these: the parents' own sizes
+        return {}
+
+
+def updated_column(inspector: Any, schema: str, name: str, rows: int | None) -> Any:
+    """`(name, type)` of the column whose newest value best says when the table last took
+    a row, or None when it has no timestamp column.
+
+    A name in `UPDATED_COLUMNS` beats one that is not, in that order. On a table past
+    `SCAN_ROWS`, or of unknown size, a column some index leads beats them all, since its
+    max is one index probe and any other's is a full scan.
+    """
+    from sqlalchemy import DateTime
+
+    columns = {
+        c["name"]: c["type"]
+        for c in inspector.get_columns(name, schema=schema)
+        if isinstance(c["type"], DateTime)
+    }
+    if not columns:
+        return None
+    leading = {
+        ix["column_names"][0]
+        for ix in inspector.get_indexes(name, schema=schema)
+        if ix.get("column_names") and ix["column_names"][0]
+    }
+    primary = inspector.get_pk_constraint(name, schema=schema).get("constrained_columns") or []
+    leading.update(primary[:1])
+
+    def rank(column: str) -> int:
+        return UPDATED_COLUMNS.index(column) if column in UPDATED_COLUMNS else len(UPDATED_COLUMNS)
+
+    big = rows is None or rows > SCAN_ROWS
+
+    def key(column: str) -> tuple[Any, ...]:
+        unindexed = column not in leading
+        return (unindexed, rank(column), column) if big else (rank(column), unindexed, column)
+
+    best = min(columns, key=key)
+    return best, columns[best]
+
+
+def latest(engine: Any, schema: str, name: str, column_name: str, column_type: Any) -> datetime | None:
+    """The newest value of one column, in UTC; None when it is empty, or takes longer than
+    `UPDATED_MS` to read, or the database refuses."""
+    from sqlalchemy import column, func, select, table, text
+
+    target = table(name, column(column_name, column_type), schema=schema)
+    try:
+        with engine.connect() as connection:
+            if engine.dialect.name == "postgresql":
+                connection.execute(text(f"SET LOCAL statement_timeout = {int(UPDATED_MS)}"))
+            value = connection.execute(select(func.max(target.c[column_name]))).scalar()
+    except _database_errors():  # a timeout is an unknown date, not a broken page
+        return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
 def list_tables(engine: Any) -> list[TableInfo]:
-    """Every user table, with a row count: Postgres's estimate, an exact count elsewhere."""
+    """Every user table, with its rows, size and last update.
+
+    Rows are Postgres's estimate, an exact count elsewhere; size is Postgres's alone.
+    """
     from sqlalchemy import func, inspect, select, table
 
     inspector = inspect(engine)
     names = [
         (schema, name)
         for schema in inspector.get_schema_names()
-        if schema not in SYSTEM_SCHEMAS and not schema.startswith("pg_")
+        if shown_schema(schema)
         for name in inspector.get_table_names(schema=schema)
     ]
+    postgres = engine.dialect.name == "postgresql"
+    with engine.connect() as connection:
+        if postgres:
+            sized = _postgres_sizes(connection)
+        else:
+            sized = {
+                (s, n): (
+                    connection.execute(
+                        select(func.count()).select_from(table(n, schema=s))
+                    ).scalar(),
+                    None,
+                )
+                for s, n in names
+            }
+    if postgres:
+        sized.update(_hypertables(engine))
+    tables = []
+    for s, n in names:
+        rows, size = sized.get((s, n), (None, None))
+        chosen = updated_column(inspector, s, n, rows)
+        updated = latest(engine, s, n, *chosen) if chosen else None
+        tables.append(TableInfo(s, n, rows, size, updated, chosen[0] if chosen else None))
+    return tables
+
+
+def database_bytes(engine: Any) -> int | None:
+    """The whole database's size on disk, where the database can say."""
+    from sqlalchemy import text
+
     with engine.connect() as connection:
         if engine.dialect.name == "postgresql":
-            counts = _estimates(connection)
-            return [TableInfo(s, n, counts.get((s, n))) for s, n in names]
-        return [
-            TableInfo(
-                s,
-                n,
-                connection.execute(select(func.count()).select_from(table(n, schema=s))).scalar(),
+            return int(
+                connection.execute(text("SELECT pg_database_size(current_database())")).scalar()
             )
-            for s, n in names
-        ]
+        if engine.dialect.name == "sqlite":
+            pages = connection.execute(text("PRAGMA page_count")).scalar()
+            page_size = connection.execute(text("PRAGMA page_size")).scalar()
+            return int(pages) * int(page_size)
+    return None
 
 
 def preview_table(
@@ -296,7 +498,7 @@ def preview_table(
     from sqlalchemy import inspect, select, table, text
 
     inspector = inspect(engine)
-    if schema not in inspector.get_schema_names():
+    if not shown_schema(schema) or schema not in inspector.get_schema_names():
         raise KeyError(schema)
     if name not in inspector.get_table_names(schema=schema):
         raise KeyError(f"{schema}.{name}")
@@ -317,11 +519,16 @@ class DatasetInfo:
     min_ts: datetime | None
     max_ts: datetime | None
     updated_at: datetime | None
+    bytes: int | None = None
 
 
 def list_datasets(store: Any) -> list[DatasetInfo]:
+    """Every catalogued dataset; its size is that of the partition objects it lists, read
+    from one listing of the store."""
     from data_lake.archive.catalog import load_catalog
 
+    catalog = load_catalog(store)
+    sizes = {stored.key: stored.size for stored in store.list_objects()} if catalog else {}
     return [
         DatasetInfo(
             name,
@@ -330,8 +537,9 @@ def list_datasets(store: Any) -> list[DatasetInfo]:
             manifest.min_ts,
             manifest.max_ts,
             manifest.updated_at,
+            sum(sizes.get(key, 0) for key in manifest.partitions),
         )
-        for name, manifest in sorted(load_catalog(store).items())
+        for name, manifest in sorted(catalog.items())
     ]
 
 
@@ -362,6 +570,157 @@ def open_store(settings: EnvArchive) -> Any:
     from data_lake.archive.store import store_from_settings
 
     return store_from_settings(settings)
+
+
+# --- the worker ------------------------------------------------------------------------
+
+
+def _newest(stamps: Iterable[datetime | None]) -> datetime | None:
+    return max((s if s.tzinfo else s.replace(tzinfo=UTC) for s in stamps if s), default=None)
+
+
+@dataclass(frozen=True)
+class DatabaseSurvey:
+    taken_at: datetime
+    tables: tuple[TableInfo, ...] = ()
+    bytes: int | None = None
+    error: BaseException | None = None
+
+    @property
+    def updated(self) -> datetime | None:
+        return _newest(t.updated for t in self.tables)
+
+
+@dataclass(frozen=True)
+class ArchiveSurvey:
+    taken_at: datetime
+    datasets: tuple[DatasetInfo, ...] = ()
+    error: BaseException | None = None
+
+    @property
+    def bytes(self) -> int | None:
+        sizes = [d.bytes for d in self.datasets if d.bytes is not None]
+        return sum(sizes) if sizes or not self.datasets else None
+
+    @property
+    def updated(self) -> datetime | None:
+        return _newest(d.updated_at for d in self.datasets)
+
+
+def survey_database(url: str, engine_for: Callable[[str], Any]) -> DatabaseSurvey:
+    """One database's tables, size and last update; a database that is down is a survey
+    holding its error. Anything else raised is a bug here, and raises."""
+    now = datetime.now(UTC)
+    try:
+        engine = engine_for(url)
+        tables = list_tables(engine)
+        size = database_bytes(engine)
+    except _database_errors() as exc:
+        return DatabaseSurvey(now, error=exc)
+    return DatabaseSurvey(now, tuple(sorted(tables, key=lambda t: (t.schema, t.name))), size)
+
+
+def survey_archive(
+    settings: EnvArchive, store_for: Callable[[EnvArchive], Any]
+) -> ArchiveSurvey:
+    """One archive's datasets and sizes; an unreachable pool is a survey holding its error."""
+    now = datetime.now(UTC)
+    try:
+        datasets = list_datasets(store_for(settings))
+    except _archive_errors() as exc:
+        return ArchiveSurvey(now, error=exc)
+    return ArchiveSurvey(now, tuple(datasets))
+
+
+class Surveyor:
+    """The dashboard's worker: surveys every source in the background and keeps the last
+    result of each, which is all a page reads.
+
+    A survey that raises a bug is kept as that error, with its traceback on stderr, so a
+    page shows it instead of "surveying" forever.
+    """
+
+    def __init__(
+        self,
+        root: Path | None = None,
+        engine_for: Callable[[str], Any] = open_engine,
+        store_for: Callable[[EnvArchive], Any] = open_store,
+        interval: float = SURVEY_SECONDS,
+        lake_root: Path = REPO_ROOT,
+    ) -> None:
+        self.root, self.lake_root = root, lake_root
+        self.engine_for, self.store_for, self.interval = engine_for, store_for, interval
+        self._results: dict[tuple[str, str], DatabaseSurvey | ArchiveSurvey] = {}
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._surveyed = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _get(self, key: tuple[str, str]) -> Any:
+        with self._lock:
+            found = self._results.get(key)
+        if found is None and self._surveyed.is_set():
+            self._wake.set()  # a source that appeared since the last round: survey it now
+        return found
+
+    def database(self, db: Database) -> DatabaseSurvey | None:
+        found: DatabaseSurvey | None = self._get(("db", db.url))
+        return found
+
+    def archive(self, archive: Archive) -> ArchiveSurvey | None:
+        found: ArchiveSurvey | None = self._get(("archive", archive.settings.location))
+        return found
+
+    def _keep(self, key: tuple[str, str], survey: Callable[[], Any], failed: Any) -> None:
+        try:
+            result = survey()
+        except Exception as exc:  # noqa: BLE001 - a bug shown on its page beats a dead worker
+            traceback.print_exc(file=sys.stderr)
+            result = failed(datetime.now(UTC), error=exc)
+        with self._lock:
+            self._results[key] = result
+
+    def survey(self, sources: Sources) -> None:
+        """One round over `sources`, each in a worker of its own; returns when all are done."""
+        with ThreadPoolExecutor(SURVEY_WORKERS, thread_name_prefix="lake-survey") as pool:
+            for db in sources.databases:
+                pool.submit(
+                    self._keep,
+                    ("db", db.url),
+                    lambda db=db: survey_database(db.url, self.engine_for),
+                    DatabaseSurvey,
+                )
+            for archive in sources.archives:
+                pool.submit(
+                    self._keep,
+                    ("archive", archive.settings.location),
+                    lambda a=archive: survey_archive(a.settings, self.store_for),
+                    ArchiveSurvey,
+                )
+        self._surveyed.set()
+
+    def wait(self, timeout: float) -> bool:
+        """Whether a first round finished within `timeout` seconds."""
+        return self._surveyed.wait(timeout)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            self._wake.clear()
+            if self.root is not None:
+                self.survey(discover(self.root, self.lake_root))
+            self._wake.wait(self.interval)
+
+    def start(self) -> Surveyor:
+        self._thread = threading.Thread(target=self._loop, name="lake-surveyor", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout=10)
 
 
 # --- rendering -------------------------------------------------------------------------
@@ -406,14 +765,19 @@ def cell(value: Any) -> str:
     return e(text)
 
 
-def page(title: str, body: str, crumbs: Sequence[tuple[str, str]] = ()) -> str:
+def page(
+    title: str, body: str, crumbs: Sequence[tuple[str, str]] = (), *, refresh: bool = False
+) -> str:
+    """A whole page; `refresh` reloads it every `REFRESH_SECONDS`, for one still waiting on
+    the worker."""
     trail = " / ".join(
         ['<a href="/">lake</a>'] + [f'<a href="{e(href)}">{e(text)}</a>' for text, href in crumbs]
     )
+    reload = f'<meta http-equiv="refresh" content="{REFRESH_SECONDS}">' if refresh else ""
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"<title>{e(title)}</title><style>{STYLE}</style></head>"
+        f"{reload}<title>{e(title)}</title><style>{STYLE}</style></head>"
         f"<body><nav>{trail}</nav><h1>{e(title)}</h1>{body}</body></html>"
     )
 
@@ -430,8 +794,43 @@ def count(value: int | None) -> str:
     return "?" if value is None or value < 0 else f"{value:,}"
 
 
+def size(value: int | None) -> str:
+    """Bytes in the largest unit that keeps the number at or above one: `1.5 GB`."""
+    if value is None or value < 0:
+        return "?"
+    units = ("B", "KB", "MB", "GB", "TB", "PB")
+    amount, unit = float(value), 0
+    while amount >= 1024 and unit < len(units) - 1:
+        amount /= 1024
+        unit += 1
+    return f"{value} B" if unit == 0 else f"{amount:.1f} {units[unit]}"
+
+
 def when(value: datetime | None) -> str:
     return value.isoformat(timespec="seconds") if value else ""
+
+
+PENDING = '<span class="muted">surveying\N{HORIZONTAL ELLIPSIS}</span>'
+
+
+def updated_cell(value: datetime | None, column: str | None = None) -> str:
+    """A "last updated" cell, naming on hover the column it was read from."""
+    hover = f' title="newest {e(column)}"' if column else ""
+    return f"<td{hover}>{e(when(value)) if value else '?'}</td>"
+
+
+def summary_cells(survey: DatabaseSurvey | ArchiveSurvey | None) -> str:
+    """An index row's table or dataset count, size and last update, or what stands in."""
+    if survey is None:
+        return f'<td class="num">{PENDING}</td><td></td><td></td>'
+    if survey.error is not None:
+        said = cell(f"{type(survey.error).__name__}: {survey.error}")
+        return f'<td colspan="3" class="err">{said}</td>'
+    things = len(survey.tables if isinstance(survey, DatabaseSurvey) else survey.datasets)
+    return (
+        f'<td class="num">{things:,}</td><td class="num">{size(survey.bytes)}</td>'
+        f"{updated_cell(survey.updated)}"
+    )
 
 
 def error_block(exc: BaseException) -> str:
@@ -441,48 +840,78 @@ def error_block(exc: BaseException) -> str:
     return f'<p class="err">{e(type(exc).__name__)}: {e(exc)}{e(hint)}</p>'
 
 
-def render_index(sources: Sources) -> str:
+SUMMARY_HEADS = "<th>size</th><th>updated</th>"
+
+
+def surveyed_at(survey: DatabaseSurvey | ArchiveSurvey) -> str:
+    return f" \N{MIDDLE DOT} surveyed {e(when(survey.taken_at))}"
+
+
+def render_index(sources: Sources, surveys: Surveyor | None = None) -> str:
+    """The sources, each with its last survey; a `surveys` of None has surveyed nothing."""
+    surveys = surveys or Surveyor()
+    waiting = False
     if sources.databases:
-        rows = "".join(
-            f'<tr><td><a href="{e(link("db", d.name))}">{e(d.name)}</a></td>'
-            f'<td class="muted">{e(safe_url(d.url))}</td></tr>'
-            for d in sources.databases
+        rows = []
+        for d in sources.databases:
+            survey = surveys.database(d)
+            waiting |= survey is None
+            rows.append(
+                f'<tr><td><a href="{e(link("db", d.name))}">{e(d.name)}</a></td>'
+                f'<td class="muted">{e(safe_url(d.url))}</td>{summary_cells(survey)}</tr>'
+            )
+        dbs = (
+            "<table><tr><th>checkout</th><th>database</th><th>tables</th>"
+            f"{SUMMARY_HEADS}</tr>{''.join(rows)}</table>"
         )
-        dbs = f"<table><tr><th>checkout</th><th>database</th></tr>{rows}</table>"
     else:
         dbs = '<p class="muted">No sibling checkout has a DATABASE_URL in its .env.</p>'
     if sources.archives:
-        rows = "".join(
-            f'<tr><td><a href="{e(link("archive", a.name))}">{e(a.name)}</a></td>'
-            f'<td class="muted">{e(a.settings.location)}</td></tr>'
-            for a in sources.archives
+        rows = []
+        for a in sources.archives:
+            survey = surveys.archive(a)
+            waiting |= survey is None
+            rows.append(
+                f'<tr><td><a href="{e(link("archive", a.name))}">{e(a.name)}</a></td>'
+                f'<td class="muted">{e(a.settings.location)}</td>{summary_cells(survey)}</tr>'
+            )
+        archives = (
+            "<table><tr><th>named by</th><th>location</th><th>datasets</th>"
+            f"{SUMMARY_HEADS}</tr>{''.join(rows)}</table>"
         )
-        archives = f"<table><tr><th>named by</th><th>location</th></tr>{rows}</table>"
     else:
         archives = '<p class="muted">No archive is configured in any sibling .env.</p>'
+    note = (
+        '<p class="muted">Sizes are on disk, indexes included; Postgres row counts are '
+        "estimates; updated is the newest row's arrival time. Each source is surveyed every "
+        f"{SURVEY_SECONDS // 60} minutes.</p>"
+    )
     return page(
         "Data lake",
-        f"<h2>Databases</h2>{dbs}<h2>Archives</h2>{archives}",
+        f"<h2>Databases</h2>{dbs}<h2>Archives</h2>{archives}{note}",
+        refresh=waiting,
     )
 
 
-def render_database(db: Database, engine_for: Callable[[str], Any]) -> str:
+def render_database(db: Database, surveys: Surveyor | None = None) -> str:
     crumbs = [(db.name, link("db", db.name))]
-    try:
-        tables = list_tables(engine_for(db.url))
-    except _database_errors() as exc:  # a database that is down is a page, not a crash
-        return page(
-            db.name, f'<p class="muted">{e(safe_url(db.url))}</p>{error_block(exc)}', crumbs
-        )
+    where = f'<p class="muted">{e(safe_url(db.url))}</p>'
+    survey = (surveys or Surveyor()).database(db)
+    if survey is None:
+        return page(db.name, where + f"<p>{PENDING}</p>", crumbs, refresh=True)
+    if survey.error is not None:  # a database that is down is a page, not a crash
+        return page(db.name, where + error_block(survey.error), crumbs)
     rows = "".join(
         f'<tr><td><a href="{e(link("db", db.name, t.schema, t.name))}">{e(t.label)}</a></td>'
-        f'<td class="num">{count(t.rows)}</td></tr>'
-        for t in sorted(tables, key=lambda t: (t.schema, t.name))
+        f'<td class="num">{count(t.rows)}</td><td class="num">{size(t.bytes)}</td>'
+        f"{updated_cell(t.updated, t.updated_column)}</tr>"
+        for t in survey.tables
     )
     body = (
-        f'<p class="muted">{e(safe_url(db.url))} \N{MIDDLE DOT} {len(tables)} tables'
-        " \N{MIDDLE DOT} Postgres row counts are estimates</p>"
-        f"<table><tr><th>table</th><th>rows</th></tr>{rows}</table>"
+        f'<p class="muted">{e(safe_url(db.url))} \N{MIDDLE DOT} {len(survey.tables)} tables'
+        f" \N{MIDDLE DOT} {size(survey.bytes)}{surveyed_at(survey)}"
+        " \N{MIDDLE DOT} Postgres row counts are estimates; hover a date for its column</p>"
+        f"<table><tr><th>table</th><th>rows</th>{SUMMARY_HEADS}</tr>{rows}</table>"
     )
     return page(db.name, body, crumbs)
 
@@ -501,27 +930,31 @@ def render_table(
     return page(f"{db.name} \N{MIDDLE DOT} {name}", body, crumbs)
 
 
-def render_archive(archive: Archive, store_for: Callable[[EnvArchive], Any]) -> str:
+def render_archive(archive: Archive, surveys: Surveyor | None = None) -> str:
     crumbs = [(archive.name, link("archive", archive.name))]
-    try:
-        datasets = list_datasets(store_for(archive.settings))
-    except _archive_errors() as exc:  # an unreachable pool is a page, not a crash
-        body = f'<p class="muted">{e(archive.settings.location)}</p>{error_block(exc)}'
-        return page(f"archive \N{MIDDLE DOT} {archive.name}", body, crumbs)
+    title = f"archive \N{MIDDLE DOT} {archive.name}"
+    where = f'<p class="muted">{e(archive.settings.location)}</p>'
+    survey = (surveys or Surveyor()).archive(archive)
+    if survey is None:
+        return page(title, where + f"<p>{PENDING}</p>", crumbs, refresh=True)
+    if survey.error is not None:  # an unreachable pool is a page, not a crash
+        return page(title, where + error_block(survey.error), crumbs)
     rows = "".join(
         f'<tr><td><a href="{e(link("archive", archive.name, d.name))}">{e(d.name)}</a></td>'
         f'<td class="num">{count(d.rows)}</td><td class="num">{d.partitions}</td>'
+        f'<td class="num">{size(d.bytes)}</td>'
         f"<td>{e(when(d.min_ts))}</td><td>{e(when(d.max_ts))}</td>"
         f"<td>{e(when(d.updated_at))}</td></tr>"
-        for d in datasets
+        for d in survey.datasets
     )
     body = (
         f'<p class="muted">{e(archive.settings.location)} \N{MIDDLE DOT} '
-        f"{len(datasets)} datasets</p><table><tr><th>dataset</th><th>rows</th>"
-        "<th>partitions</th><th>from</th><th>to</th><th>updated</th></tr>"
+        f"{len(survey.datasets)} datasets \N{MIDDLE DOT} {size(survey.bytes)}"
+        f"{surveyed_at(survey)}</p><table><tr><th>dataset</th><th>rows</th>"
+        "<th>partitions</th><th>size</th><th>from</th><th>to</th><th>updated</th></tr>"
         f"{rows}</table>"
     )
-    return page(f"archive \N{MIDDLE DOT} {archive.name}", body, crumbs)
+    return page(title, body, crumbs)
 
 
 def render_dataset(
@@ -567,23 +1000,25 @@ def route(
     sources: Sources,
     engine_for: Callable[[str], Any] = open_engine,
     store_for: Callable[[EnvArchive], Any] = open_store,
+    surveys: Surveyor | None = None,
 ) -> tuple[int, str]:
-    """`(status, html)` for a request target. Pure apart from what the two factories read."""
+    """`(status, html)` for a request target. The index, a database and an archive are read
+    from `surveys`; a table or dataset preview reads one bounded page through a factory."""
     split = urlsplit(target)
     parts = [unquote(p) for p in split.path.split("/") if p]
     limit = parse_limit(parse_qs(split.query))
     try:
         if not parts:
-            return 200, render_index(sources)
+            return 200, render_index(sources, surveys)
         kind, name, rest = parts[0], parts[1] if len(parts) > 1 else "", parts[2:]
         if kind == "db" and (db := sources.database(name)) is not None:
             if not rest:
-                return 200, render_database(db, engine_for)
+                return 200, render_database(db, surveys)
             if len(rest) == 2:
                 return 200, render_table(db, rest[0], rest[1], limit, engine_for)
         if kind == "archive" and (archive := sources.archive(name)) is not None:
             if not rest:
-                return 200, render_archive(archive, store_for)
+                return 200, render_archive(archive, surveys)
             if len(rest) == 1:
                 return 200, render_dataset(archive, rest[0], limit, store_for)
     except KeyError:
@@ -594,12 +1029,12 @@ def route(
 # --- the server ------------------------------------------------------------------------
 
 
-def make_handler(root: Path) -> type[BaseHTTPRequestHandler]:
+def make_handler(root: Path, surveys: Surveyor | None = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # the name http.server dispatches to
             # Discovered per request: a `.env` edited while the dashboard is awake is
-            # seen on the next page load, with no restart.
-            status, body = route(self.path, discover(root))
+            # seen on the next page load, with no restart, and surveyed on the next round.
+            status, body = route(self.path, discover(root), surveys=surveys)
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -628,13 +1063,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    server = ThreadingHTTPServer((HOST, args.port), make_handler(args.root))
+    surveys = Surveyor(args.root)
+    server = ThreadingHTTPServer((HOST, args.port), make_handler(args.root, surveys))
     print(f"lake dashboard on http://{HOST}:{args.port}/ reading {args.root}", flush=True)
+    surveys.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        surveys.stop()
         server.server_close()
     return 0
 
