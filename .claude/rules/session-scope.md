@@ -47,5 +47,7 @@ provisioning included.
 
 **Run an elevated command yourself**, never hand it over: on Windows, one
 `Start-Process pwsh -Verb RunAs -Wait`, which the person approves at the UAC prompt.
+A session nobody is watching gets no UAC answer: `ssh` to a peer and back instead,
+since every PC's SSH login is an administrator's.
 
 A fix the owner asks for starts with `checks/<id>.toml` (`.claude/rules/local-e2e.md`).

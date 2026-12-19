@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.145",
+  "devkit_tag": "v0.11.146",
   "files": {
     ".claude/engineering-evidence.md": "7e1430d9544702bf820d0d79aaa39be4bb7e8ef870be826c6916bcbc14db316b",
     ".claude/fixer.md": "5ae8424b00f2ed645acd948c04efed0013dbd473d6f09c05ca2fc3600e925389",
@@ -7,8 +7,8 @@
     ".claude/rules/authoring.md": "6b2ac11c4fbfe094c1c7b4fa64406d8a5af6fef57467090848c3983dd076ea11",
     ".claude/rules/dashboards.md": "a310446535f8dcc4e170e88e3e85b5df249f323adc6426f19124519212220813",
     ".claude/rules/engineering.md": "6b9a675e502fe63898ceabbbb3474419c717ce183a7d5a22f6d95eb47aac5651",
-    ".claude/rules/local-e2e.md": "b38f6d8dfb5c87f286007722c6d55a6a9ffd5c913a4b225641dbc99a26b3c65b",
-    ".claude/rules/session-scope.md": "a9a73f08e31c693fdd7dfb04581834a8f430a84944a8f3fc3ed6b554c4ba0abb",
+    ".claude/rules/local-e2e.md": "86a93166d4389ee4cbb84c8d32b95cb7101b37155bcfefed2021c96791762e81",
+    ".claude/rules/session-scope.md": "18a1ca1d40af65c00f5744a20c109da4056adfd350839793c99e612393d6530d",
     ".claude/ship-intent.md": "a7901d3bf66c722dab2a565c348039203d0004eb6531ef782f727a3a5077016a",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
     ".claude/skills/land/SKILL.md": "06556408fe21e8a38bb643bbca466a231daba5d694f1966259b986b244403a21",
