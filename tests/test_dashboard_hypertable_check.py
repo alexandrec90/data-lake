@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,6 +25,19 @@ PAGE = (
     '<td title="newest ts">?</td></tr></table>'
 )
 NEWEST = datetime(2026, 12, 19, tzinfo=UTC)
+
+
+# devkit's `acceptance.py` ends a check's run past its `timeout`, 300 s when unset.
+ACCEPTANCE_DEFAULT_TIMEOUT_S = 300
+
+
+def test_the_runner_waits_longer_than_the_check_waits_for_a_survey():
+    # 2026-12-19: the toml set no timeout, so `acceptance.py measure` ended the run at
+    # 300 s while this script still had up to `WAIT_S` to wait for a woken dashboard's
+    # first survey round, and the measurement read as a failure.
+    toml = tomllib.loads(_PATH.with_name("dashboard-hypertable.toml").read_text("utf-8"))
+    budget = toml.get("timeout", ACCEPTANCE_DEFAULT_TIMEOUT_S)
+    assert budget >= dh.WAIT_S + 120  # the database reads after the wait need time too
 
 
 def test_the_tables_row_is_read_from_the_page():

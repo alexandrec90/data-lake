@@ -14,6 +14,10 @@ run = [
   '"{python}" "{checkout}\checks\dashboard_hypertable.py" --env "{home}\vs-code\ibkr_trader\.env"',
 ]
 
+# The script waits up to WAIT_S (600 s) for a woken dashboard's first survey round, then
+# reads the database; the runner's 300 s default ended it first (2026-12-19).
+timeout = 900
+
 # Postgres row counts are estimates on the page; within a tenth of the real count.
 [measure.rows_error_pct]
 max = 10
