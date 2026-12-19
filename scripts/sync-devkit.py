@@ -416,10 +416,15 @@ def read_version(root: Path) -> str | None:
 
 
 def git_head(path: Path) -> str | None:
-    """Short HEAD SHA of the git repo at `path`, or None (not a repo / no git)."""
+    """Full HEAD SHA of the git repo at `path`, or None (not a repo / no git).
+
+    Full, never `--short`: an abbreviation's width depends on the clone's object count
+    and `core.abbrev`, so two adoptions of one commit wrote `b952a81` and `b952a81a`
+    to `DEVKIT_VERSION` and their branches conflicted on that line alone (34ebf63d).
+    """
     try:
         result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "--short", "HEAD"],
+            ["git", "-C", str(path), "rev-parse", "HEAD"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -2073,7 +2078,7 @@ def report_findings(found: CheckFindings) -> None:
 def run_check(src: Path, manifest: tuple[str, ...]) -> int:
     """The default mode: compare, and say what differs in the words of its remedy."""
     vendored, available = read_version(REPO_ROOT), git_head(src)
-    if available and vendored and vendored != available:
+    if available and vendored and not available.startswith(vendored):
         # Informational only -- drift is decided by content below, not version.
         print(f"sync-harness: vendored {vendored}, shared repo at {available} (newer available).")
     found = check_findings(src, manifest)

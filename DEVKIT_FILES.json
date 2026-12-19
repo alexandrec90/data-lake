@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.147",
+  "devkit_tag": "v0.11.148",
   "files": {
     ".claude/engineering-evidence.md": "7e1430d9544702bf820d0d79aaa39be4bb7e8ef870be826c6916bcbc14db316b",
     ".claude/fixer.md": "ed85ec6b81ea475e595521041b5069148d067e2c62093fc80a3465731cb989f2",
@@ -76,7 +76,7 @@
     "scripts/hooks/tests/test_structure_scan.py": "47571e452af7a459d74aaa9e8530ce9ac681159fdfc03abfe957218391d8a475",
     "scripts/hooks/tests/test_sync_codex_context.py": "49fd3c170c5a442317b1a0e6b3bae45185f0e8c757164800187e9d9472f6940d",
     "scripts/hooks/tests/test_sync_codex_hooks.py": "7ba81023d1355708fdf046f371b148dbdb11f815485efdff0e298fac84b26280",
-    "scripts/hooks/tests/test_sync_devkit.py": "079bb831c20ae14b7973fe4014dd7bffd0c1af826e4f4dae93510174d56da33c",
+    "scripts/hooks/tests/test_sync_devkit.py": "c7ef0f984d3d3eb7dca63b6697859cc9a3b9278184d25f0722b6b0bdfbe37434",
     "scripts/hooks/tests/test_task_branch.py": "3eca2aecddbda899f45f50de765cf3beb39f664c2dba61052bb5668cb29071a1",
     "scripts/hooks/tests/test_tidy_main.py": "1d7760bf087e8278723441948832e13b159ec1122f9d4540031e10032b288413",
     "scripts/hooks/tests/test_toolchain.py": "1af9bce17888a6319fd7d9e84e78452a14bd366e3ded54326e0a1bcdfdab9c12",
@@ -98,7 +98,7 @@
     "scripts/ship.py": "c60d2e02eecd12ae5c05a34f3712a2018c261f9c7f3581e7abc32175f498560e",
     "scripts/sync-codex-context.py": "1c71032db6058751ef56514b831cda9bd5faa72a470256b3b7ac84cb9208ff00",
     "scripts/sync-codex-hooks.py": "6ab071f00922cef0a62bacd2b98583cdb49dd532b1046048b3bca74442d6feb8",
-    "scripts/sync-devkit.py": "17afc3bbd1f97f8fb699f56ec0baa99c186db006c7819e612047f7d0be4e5711",
+    "scripts/sync-devkit.py": "0f53b4ef91c82f3a114d1c4872beb102a3d6b9bc8d708d9946136853d492c143",
     "scripts/task_branch.py": "5860c09a478c96c18e9f1f508c4f10a3e9f9963b473ff56f9b799801ce1ef80d",
     "scripts/tidy-main.py": "ca50160ab62d12868dd208336fc951b30d9328b52e37b9b4603e0df963eec64c"
   },
