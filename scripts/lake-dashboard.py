@@ -78,6 +78,10 @@ SURVEY_WORKERS = 4
 REFRESH_SECONDS = 3
 # One table's "last updated" may take this long; past it the table shows "?".
 UPDATED_MS = 5_000
+# A compressed hypertable's exact row count (`compressed_rows`) may take this long. It
+# reads every compressed batch, not one index probe: 529 MB for ibkr_trader's price_bars,
+# 4.3 s from disk and 0.8 s cached on 2026-12-19, and a wake's first round reads it cold.
+ROWS_MS = 30_000
 # Above this many rows a table's "last updated" column is chosen indexed-first, since
 # reading the max of an unindexed column scans the table.
 SCAN_ROWS = 1_000_000
@@ -446,11 +450,13 @@ def updated_chunks(hypertable: Hypertable | None, column_name: str) -> tuple[tup
 
 def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | None:
     """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when that
-    takes past `UPDATED_MS` or the database refuses.
+    takes past `ROWS_MS` or the database refuses, saying which on stderr.
 
     A compressed row is a batch of up to a thousand that records how many it packs in
-    `_ts_meta_count`, so the sum reads only the small compressed tables and decompresses
-    nothing: 1.2 s over `price_bars`'s 791, where `count(*)` takes 4.
+    `_ts_meta_count`, so the sum decompresses nothing: 1.2 s over `price_bars`'s 791,
+    where `count(*)` takes 4. It still reads every batch, so it is bounded by `ROWS_MS`,
+    not by an index probe's `UPDATED_MS`: under that, the first round after a wake was
+    cancelled reading from disk, and the page showed TimescaleDB's stale estimate.
     """
     from sqlalchemy import column, func, select, table, text, union_all
 
@@ -467,9 +473,15 @@ def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | Non
     packed = union_all(*batches).subquery()
     try:
         with engine.connect() as connection:
-            connection.execute(text(f"SET LOCAL statement_timeout = {int(UPDATED_MS)}"))
+            connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
             total = connection.execute(select(func.sum(packed.c.n))).scalar()
-    except _database_errors():  # too slow or refused: the caller's estimate stands
+    except _database_errors() as exc:  # too slow or refused: the caller's estimate stands
+        reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()[0]
+        print(
+            f"lake-dashboard: compressed rows of {len(tables)} compressed table(s) not "
+            f"counted, showing TimescaleDB's estimate: {type(exc).__name__}: {reason}",
+            file=sys.stderr,
+        )
         return None
     return int(total or 0)
 

@@ -973,6 +973,51 @@ def test_hypertables_keep_timescales_estimate_when_the_batches_cannot_be_read():
     assert bars.rows == 699_178
 
 
+class ColdBatches(FakeConnection):
+    """Postgres reading `price_bars`' compressed batches from disk: the sum is cancelled
+    when the session's `statement_timeout` is shorter than the read.
+
+    The deployed dashboard's first round after a wake on 2026-12-19 was cancelled at 5 s
+    ("canceling statement due to statement timeout", 13:00 and 13:37 UTC), since the sum
+    reads 529 MB of compressed heap: 4.3 s with the page cache dropped, 0.8 s warm. So the
+    page kept showing TimescaleDB's 699,178.
+    """
+
+    READ_MS = 6_000
+
+    def __init__(self, answers):
+        super().__init__(answers)
+        self.timeout_ms = dash.STATEMENT_MS
+
+    def execute(self, statement):
+        from sqlalchemy.exc import OperationalError
+
+        sql = str(statement)
+        if sql.startswith("SET LOCAL statement_timeout"):
+            self.timeout_ms = int(sql.rsplit("=", 1)[1])
+        elif "_ts_meta_count" in sql and self.timeout_ms < self.READ_MS:
+            self.sent.append(sql)
+            raise OperationalError(sql, {}, Exception("canceling statement due to timeout"))
+        return super().execute(statement)
+
+
+def test_hypertables_count_compressed_rows_read_cold():
+    """The check's red after #181: still 699,178 shown for 6,537,115 rows."""
+    connection = ColdBatches([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], [(6_511_501,)]])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 6_537_115
+
+
+def test_compressed_rows_say_why_they_fell_back(capsys):
+    connection = ColdBatches([[]])
+    connection.READ_MS = 10 * dash.ROWS_MS
+    tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
+    assert dash.compressed_rows(FakeEngine(connection), tables) is None
+    err = capsys.readouterr().err
+    assert "compressed rows" in err and "canceling statement due to timeout" in err
+    assert "1 compressed table" in err
+
+
 def test_hypertables_keep_timescales_estimate_when_a_chunks_rows_are_unknown():
     never_analyzed = (
         "public",
