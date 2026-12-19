@@ -148,10 +148,17 @@ def test_postgres_sessions_are_opened_read_only(monkeypatch):
     assert "statement_timeout=" in options
 
 
+def surveyed(sources, **factories):
+    """A `Surveyor` that has finished one round over `sources`."""
+    surveyor = dash.Surveyor(**factories)
+    surveyor.survey(sources)
+    return surveyor
+
+
 def test_a_database_page_lists_its_tables_with_counts(tmp_path):
     url = sqlite_db(tmp_path / "app.db")
     sources = dash.Sources(databases=[dash.Database("apt-finder", url)])
-    status, body = dash.route("/db/apt-finder", sources, engine_for=dash.open_engine)
+    status, body = dash.route("/db/apt-finder", sources, surveys=surveyed(sources))
     assert status == 200
     assert 'href="/db/apt-finder/main/listings"' in body
     assert '<td class="num">2</td>' in body
@@ -189,9 +196,12 @@ def test_a_database_that_is_down_is_a_page_not_a_crash():
         raise ConnectionRefusedError("connection refused")
 
     sources = dash.Sources(databases=[dash.Database("ibkr_trader", "postgresql://u:pw@h/db")])
-    status, body = dash.route("/db/ibkr_trader", sources, engine_for=refuse)
+    surveys = surveyed(sources, engine_for=refuse)
+    status, body = dash.route("/db/ibkr_trader", sources, surveys=surveys)
     assert status == 200
     assert "connection refused" in body and "pw@" not in body
+    _status, index = dash.route("/", sources, surveys=surveys)
+    assert 'class="err"' in index and "connection refused" in index and "pw@" not in index
 
 
 def test_a_missing_driver_names_the_extra():
@@ -199,7 +209,7 @@ def test_a_missing_driver_names_the_extra():
         raise ModuleNotFoundError("No module named 'psycopg'")
 
     sources = dash.Sources(databases=[dash.Database("x", "postgresql+psycopg://u@h/db")])
-    _status, body = dash.route("/db/x", sources, engine_for=missing)
+    _status, body = dash.route("/db/x", sources, surveys=surveyed(sources, engine_for=missing))
     assert "uv sync --extra dashboard" in body
 
 
@@ -237,7 +247,7 @@ def archive(store):
 
 
 def test_an_archive_page_lists_its_datasets(archive):
-    status, body = dash.route("/archive/data-lake", archive)
+    status, body = dash.route("/archive/data-lake", archive, surveys=surveyed(archive))
     assert status == 200
     assert 'href="/archive/data-lake/price_bars"' in body
     assert '<td class="num">2</td>' in body  # rows and partitions
@@ -263,7 +273,8 @@ def test_an_unreachable_archive_is_a_page_not_a_crash():
 
     settings = dash.EnvArchive(archive_backend="s3", archive_s3_bucket="data-lake")
     sources = dash.Sources(archives=[dash.Archive("ibkr_trader", settings)])
-    status, body = dash.route("/archive/ibkr_trader", sources, store_for=refuse)
+    surveys = surveyed(sources, store_for=refuse)
+    status, body = dash.route("/archive/ibkr_trader", sources, surveys=surveys)
     assert status == 200 and "no writable volumes" in body
 
 
@@ -429,25 +440,42 @@ def test_preview_table_refuses_what_the_database_did_not_list(tmp_path, schema, 
 
 
 def test_render_database_shows_its_tables_sorted(tmp_path):
-    url = sqlite_db(tmp_path / "app.db")
-    body = dash.render_database(dash.Database("apt-finder", url), dash.open_engine)
+    db = dash.Database("apt-finder", sqlite_db(tmp_path / "app.db"))
+    body = dash.render_database(db, surveyed(dash.Sources(databases=[db])))
     assert "<title>apt-finder</title>" in body
     assert "1 tables" in body
     assert '<a href="/db/apt-finder/main/listings">listings</a>' in body
+    assert "<th>size</th><th>updated</th>" in body and "surveyed " in body
+    assert 'http-equiv="refresh"' not in body
 
 
 def test_render_database_shows_a_database_it_cannot_open(tmp_path):
-    url = f"sqlite:///{(tmp_path / 'absent' / 'x.db').as_posix()}"
-    body = dash.render_database(dash.Database("gone", url), dash.open_engine)
+    db = dash.Database("gone", f"sqlite:///{(tmp_path / 'absent' / 'x.db').as_posix()}")
+    body = dash.render_database(db, surveyed(dash.Sources(databases=[db])))
     assert "OperationalError" in body and 'class="err"' in body
 
 
-def test_render_database_lets_a_bug_raise_rather_than_show_it():
+def test_render_database_not_yet_surveyed_waits_and_refreshes():
+    body = dash.render_database(dash.Database("x", "sqlite://"))
+    assert "surveying" in body and 'http-equiv="refresh"' in body
+
+
+def test_survey_database_lets_a_bug_raise_rather_than_show_it():
     def broken(_url):
         raise TypeError("a bug in this script, not a database that is down")
 
     with pytest.raises(TypeError):
-        dash.render_database(dash.Database("x", "sqlite://"), broken)
+        dash.survey_database("sqlite://", broken)
+
+
+def test_the_surveyor_shows_a_bug_on_its_page_rather_than_dying(capsys):
+    def broken(_url):
+        raise TypeError("a bug in this script")
+
+    db = dash.Database("x", "sqlite://")
+    body = dash.render_database(db, surveyed(dash.Sources(databases=[db]), engine_for=broken))
+    assert "TypeError: a bug in this script" in body
+    assert "Traceback" in capsys.readouterr().err
 
 
 def test_render_table_shows_the_first_rows(tmp_path):
@@ -494,6 +522,8 @@ def test_list_datasets_reads_each_manifest(store):
     assert info.min_ts == datetime(2026, 6, 1, tzinfo=UTC)
     assert info.max_ts == datetime(2026, 7, 1, tzinfo=UTC)
     assert info.updated_at is not None
+    parts = [o.size for o in store.list_objects() if o.key.startswith("prices/")]
+    assert len(parts) == 2 and info.bytes == sum(parts)  # the manifest itself not counted
 
 
 def test_list_datasets_of_an_empty_archive_is_empty(tmp_path):
@@ -533,19 +563,27 @@ def test_preview_dataset_refuses_a_catalogued_name_with_no_manifest(monkeypatch)
         dash.preview_dataset(object(), "d", 10)
 
 
+def render_one_archive(source, store_for):
+    return dash.render_archive(
+        source, surveyed(dash.Sources(archives=[source]), store_for=store_for)
+    )
+
+
 def test_render_archive_lists_each_dataset_with_its_span(archive):
     [source] = archive.archives
-    body = dash.render_archive(source, dash.open_store)
+    body = render_one_archive(source, dash.open_store)
     assert "1 datasets" in body
     assert '<a href="/archive/data-lake/price_bars">price_bars</a>' in body
     assert "<td>2026-06-01T00:00:00+00:00</td><td>2026-07-01T00:00:00+00:00</td>" in body
+    [info] = dash.list_datasets(dash.open_store(source.settings))
+    assert "<th>size</th>" in body and f'<td class="num">{dash.size(info.bytes)}</td>' in body
 
 
 def test_render_archive_shows_a_bad_setting():
     def bad(_settings):
         raise ValueError("S3 archive needs a bucket name (ARCHIVE_S3_BUCKET)")
 
-    body = dash.render_archive(dash.Archive("x", dash.EnvArchive()), bad)
+    body = render_one_archive(dash.Archive("x", dash.EnvArchive()), bad)
     assert "ValueError: S3 archive needs a bucket name" in body
 
 
@@ -555,16 +593,21 @@ def test_render_archive_shows_an_unreachable_pool():
     def unreachable(_settings):
         raise exceptions.EndpointConnectionError(endpoint_url="http://pool:8333")
 
-    body = dash.render_archive(dash.Archive("x", dash.EnvArchive()), unreachable)
+    body = render_one_archive(dash.Archive("x", dash.EnvArchive()), unreachable)
     assert "EndpointConnectionError" in body and "http://pool:8333" in body
 
 
-def test_render_archive_lets_a_bug_raise_rather_than_show_it():
+def test_render_archive_not_yet_surveyed_waits_and_refreshes():
+    body = dash.render_archive(dash.Archive("x", dash.EnvArchive()))
+    assert "surveying" in body and 'http-equiv="refresh"' in body
+
+
+def test_survey_archive_lets_a_bug_raise_rather_than_show_it():
     def broken(_settings):
         raise TypeError("a bug in this script, not an unreachable pool")
 
     with pytest.raises(TypeError):
-        dash.render_archive(dash.Archive("x", dash.EnvArchive()), broken)
+        dash.survey_archive(dash.EnvArchive(), broken)
 
 
 def test_render_dataset_shows_a_sample_and_the_schema(archive):
@@ -603,6 +646,272 @@ def test_render_index_lists_databases_and_archives_directly():
     body = dash.render_index(sources)
     assert '<a href="/db/a">a</a>' in body and '<a href="/archive/b">b</a>' in body
     assert "local /b" in body
+
+
+def test_render_index_shows_each_sources_count_size_and_last_update(tmp_path, archive):
+    db = dash.Database("apt-finder", stamped_db(tmp_path / "app.db"))
+    sources = dash.Sources(databases=[db], archives=archive.archives)
+    body = dash.render_index(sources, surveyed(sources))
+    assert "<th>tables</th><th>size</th><th>updated</th>" in body
+    assert "<th>datasets</th><th>size</th><th>updated</th>" in body
+    assert '<td class="num">1</td>' in body  # one table, one dataset
+    assert "<td>2026-12-18T09:00:00+00:00</td>" in body  # the table's newest fetched_at
+    assert "surveying" not in body and 'http-equiv="refresh"' not in body
+
+
+def test_render_index_before_the_first_survey_says_so_and_refreshes():
+    sources = dash.Sources(databases=[dash.Database("a", "sqlite://")])
+    body = dash.render_index(sources)
+    assert "surveying" in body and 'http-equiv="refresh"' in body
+
+
+# --- sizes, estimates and "last updated" -----------------------------------------------
+
+
+def stamped_db(path: Path) -> str:
+    """A SQLite database whose one table has an unindexed `fetched_at` and an indexed
+    `created_at`, the first newer."""
+    url = f"sqlite:///{path.as_posix()}"
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE posts (id INTEGER PRIMARY KEY, created_at DATETIME, "
+                "fetched_at DATETIME, title TEXT)"
+            )
+        )
+        connection.execute(text("CREATE INDEX ix_created ON posts (created_at)"))
+        connection.execute(
+            text(
+                "INSERT INTO posts (created_at, fetched_at, title) VALUES "
+                "('2026-12-01 08:00:00.000000', '2026-12-18 09:00:00.000000', 'a'), "
+                "('2026-12-02 08:00:00.000000', '2026-12-03 09:00:00.000000', 'b')"
+            )
+        )
+    engine.dispose()
+    return url
+
+
+@pytest.mark.parametrize(
+    ("value", "want"),
+    [
+        (None, "?"),
+        (-1, "?"),
+        (0, "0 B"),
+        (1023, "1023 B"),
+        (1024, "1.0 KB"),
+        (1536 * 1024**2, "1.5 GB"),
+        (3 * 1024**6, "3072.0 PB"),
+    ],
+)
+def test_size_picks_the_largest_unit_at_or_above_one(value, want):
+    assert dash.size(value) == want
+
+
+@pytest.mark.parametrize(
+    ("live", "reltuples", "heap", "want"),
+    [
+        (42, 10.0, 8192, 42),  # the running count, when it has one
+        (0, 1234.0, 8192, 1234),  # stats lost on a crash: the last ANALYZE's
+        (None, 99.0, 8192, 99),
+        (0, -1.0, 0, 0),  # never analyzed, but no pages: empty
+        (0, 0.0, 8192, 0),  # analyzed and found empty
+        (0, -1.0, 8192, None),  # never analyzed, has pages, stats lost: unknown
+        (None, None, None, None),
+    ],
+)
+def test_estimate_rows_survives_lost_statistics(live, reltuples, heap, want):
+    assert dash.estimate_rows(live, reltuples, heap) == want
+
+
+@pytest.mark.parametrize(
+    ("schema", "shown"),
+    [
+        ("public", True),
+        ("market", True),
+        ("pg_catalog", False),
+        ("pg_temp_3", False),
+        ("information_schema", False),
+        ("_timescaledb_internal", False),
+        ("_timescaledb_catalog", False),
+        ("timescaledb_information", False),
+    ],
+)
+def test_shown_schema_hides_the_databases_own_and_timescales_chunks(schema, shown):
+    assert dash.shown_schema(schema) is shown
+
+
+def test_preview_table_refuses_a_hidden_schema(tmp_path):
+    engine = dash.open_engine(sqlite_db(tmp_path / "app.db"))
+    with pytest.raises(KeyError):
+        dash.preview_table(engine, "_timescaledb_internal", "_hyper_1_1_chunk", 5)
+
+
+def test_updated_column_prefers_the_arrival_column_on_a_small_table(tmp_path):
+    from sqlalchemy import inspect
+
+    inspector = inspect(dash.open_engine(stamped_db(tmp_path / "app.db")))
+    assert dash.updated_column(inspector, "main", "posts", 2)[0] == "fetched_at"
+
+
+@pytest.mark.parametrize("rows", [dash.SCAN_ROWS + 1, None])
+def test_updated_column_prefers_an_indexed_one_on_a_big_or_unknown_table(tmp_path, rows):
+    from sqlalchemy import inspect
+
+    inspector = inspect(dash.open_engine(stamped_db(tmp_path / "app.db")))
+    assert dash.updated_column(inspector, "main", "posts", rows)[0] == "created_at"
+
+
+def test_updated_column_of_a_table_with_no_timestamp_is_none(tmp_path):
+    from sqlalchemy import inspect
+
+    inspector = inspect(dash.open_engine(sqlite_db(tmp_path / "app.db")))
+    assert dash.updated_column(inspector, "main", "listings", 2) is None
+
+
+def test_latest_is_the_newest_value_in_utc(tmp_path):
+    from sqlalchemy import DateTime
+
+    engine = dash.open_engine(stamped_db(tmp_path / "app.db"))
+    newest = dash.latest(engine, "main", "posts", "fetched_at", DateTime())
+    assert newest == datetime(2026, 12, 18, 9, tzinfo=UTC)
+
+
+def test_latest_of_an_empty_table_or_a_refusing_database_is_none(tmp_path):
+    from sqlalchemy import DateTime
+
+    engine = dash.open_engine(stamped_db(tmp_path / "app.db"))
+    with engine.begin() as connection:
+        connection.execute(text("DELETE FROM posts"))
+    assert dash.latest(engine, "main", "posts", "fetched_at", DateTime()) is None
+    assert dash.latest(engine, "main", "absent", "fetched_at", DateTime()) is None
+
+
+def test_list_tables_reports_each_tables_last_update_and_its_column(tmp_path):
+    engine = dash.open_engine(stamped_db(tmp_path / "app.db"))
+    [posts] = dash.list_tables(engine)
+    assert (posts.rows, posts.bytes) == (2, None)  # SQLite cannot size one table
+    assert posts.updated == datetime(2026, 12, 18, 9, tzinfo=UTC)
+    assert posts.updated_column == "fetched_at"
+
+
+def test_database_bytes_of_sqlite_is_its_pages(tmp_path):
+    engine = dash.open_engine(sqlite_db(tmp_path / "app.db"))
+    assert dash.database_bytes(engine) == (tmp_path / "app.db").stat().st_size
+
+
+class FakeResult(list):
+    def first(self):
+        return self[0] if self else None
+
+
+class FakeConnection:
+    """Answers each statement with the next of `answers`, recording what it was sent."""
+
+    def __init__(self, answers):
+        self.answers, self.sent = list(answers), []
+
+    def execute(self, statement):
+        self.sent.append(str(statement))
+        return FakeResult(self.answers.pop(0))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class FakeEngine:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def connect(self):
+        return self.connection
+
+
+def test_postgres_sizes_estimate_rows_and_total_each_table():
+    connection = FakeConnection(
+        [[("public", "orders", 0, -1.0, 16384, 0), ("public", "posts", 0, 500.0, 90000, 8192)]]
+    )
+    assert dash._postgres_sizes(connection) == {
+        ("public", "orders"): (0, 16384),
+        ("public", "posts"): (500, 90000),
+    }
+    assert "pg_total_relation_size" in connection.sent[0]
+
+
+def test_hypertables_are_sized_with_their_chunks():
+    connection = FakeConnection([[(1,)], [("public", "price_bars", 7_000_000_000, 120_000_000)]])
+    sized = dash._hypertables(FakeEngine(connection))
+    assert sized == {("public", "price_bars"): (120_000_000, 7_000_000_000)}
+    assert "hypertable_size" in connection.sent[1] and "%" not in connection.sent[1]
+
+
+def test_hypertables_without_timescale_are_none():
+    assert dash._hypertables(FakeEngine(FakeConnection([[]]))) == {}
+
+
+def test_hypertables_a_database_refuses_are_none():
+    from sqlalchemy.exc import OperationalError
+
+    class Refusing(FakeConnection):
+        def execute(self, statement):
+            raise OperationalError(str(statement), {}, Exception("function does not exist"))
+
+    assert dash._hypertables(FakeEngine(Refusing([]))) == {}
+
+
+# --- the worker ------------------------------------------------------------------------
+
+
+def test_a_database_survey_is_as_new_as_its_newest_table():
+    tables = (
+        dash.TableInfo("main", "a", 1, updated=datetime(2026, 12, 1)),  # naive: read as UTC
+        dash.TableInfo("main", "b", 1, updated=datetime(2026, 12, 5, tzinfo=UTC)),
+        dash.TableInfo("main", "c", 0),
+    )
+    survey = dash.DatabaseSurvey(datetime.now(UTC), tables)
+    assert survey.updated == datetime(2026, 12, 5, tzinfo=UTC)
+    assert dash.DatabaseSurvey(datetime.now(UTC)).updated is None
+
+
+def test_an_archive_survey_sums_what_it_knows_of_its_datasets():
+    def dataset(name, size, updated):
+        return dash.DatasetInfo(name, 1, 1, None, None, updated, size)
+
+    stamp = datetime(2026, 12, 5, tzinfo=UTC)
+    survey = dash.ArchiveSurvey(
+        datetime.now(UTC), (dataset("a", 10, None), dataset("b", 5, stamp), dataset("c", None, None))
+    )
+    assert (survey.bytes, survey.updated) == (15, stamp)
+    unknown = dash.ArchiveSurvey(datetime.now(UTC), (dataset("a", None, None),))
+    assert unknown.bytes is None
+    assert dash.ArchiveSurvey(datetime.now(UTC)).bytes == 0
+
+
+def test_a_source_missing_after_a_round_wakes_the_worker_and_not_before(tmp_path):
+    surveyor = dash.Surveyor()
+    db = dash.Database("a", sqlite_db(tmp_path / "a.db"))
+    assert surveyor.database(db) is None
+    assert not surveyor._wake.is_set()  # the first round will reach it anyway
+    surveyor.survey(dash.Sources())
+    assert surveyor.database(db) is None
+    assert surveyor._wake.is_set()
+
+
+def test_the_surveyor_runs_rounds_in_the_background_until_stopped(tmp_path):
+    write_env(tmp_path, "app", f"DATABASE_URL={sqlite_db(tmp_path / 'app.db')}\n")
+    sources = dash.discover(tmp_path, lake_root=tmp_path / "absent")
+    surveyor = dash.Surveyor(tmp_path, lake_root=tmp_path / "absent", interval=60).start()
+    try:
+        assert surveyor.wait(timeout=30)
+        [db] = sources.databases
+        survey = surveyor.database(db)
+        assert survey is not None and [t.name for t in survey.tables] == ["listings"]
+    finally:
+        surveyor.stop()
+    assert not surveyor._thread.is_alive()
 
 
 # --- the server ------------------------------------------------------------------------

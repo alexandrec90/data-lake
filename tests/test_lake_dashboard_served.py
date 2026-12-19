@@ -12,7 +12,9 @@ import http.client
 import importlib.util
 import sys
 import threading
+import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 
@@ -52,19 +54,51 @@ def _sqlite_checkout(root: Path, project: str) -> None:
     (checkout / ".env").write_text(f"DATABASE_URL={url}\n", encoding="utf-8")
 
 
-@pytest.fixture
-def served(tmp_path) -> Iterator[str]:
-    """The dashboard over `tmp_path`'s checkouts, as its base URL."""
-    _sqlite_checkout(tmp_path, "app")
-    server = dash.ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(tmp_path))
+@contextmanager
+def _serving(root: Path, surveyor) -> Iterator[str]:
+    """The dashboard over `root`'s checkouts with `surveyor` as its worker, as a base URL."""
+    server = dash.ThreadingHTTPServer(("127.0.0.1", 0), dash.make_handler(root, surveyor))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    surveyor.start()
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
+        surveyor.stop()
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
+
+
+@pytest.fixture
+def served(tmp_path) -> Iterator[str]:
+    """The dashboard once its worker has surveyed `tmp_path`'s one checkout."""
+    _sqlite_checkout(tmp_path, "app")
+    surveyor = dash.Surveyor(tmp_path, lake_root=tmp_path / "absent")
+    with _serving(tmp_path, surveyor) as url:
+        assert surveyor.wait(timeout=30), "the worker never finished its first round"
+        yield url
+
+
+@pytest.fixture
+def held(tmp_path) -> Iterator[tuple[str, threading.Event]]:
+    """The dashboard while its worker is stuck on the first database it surveys: a
+    stand-in engine factory that blocks until the yielded event is set."""
+    _sqlite_checkout(tmp_path, "app")
+    release, reached = threading.Event(), threading.Event()
+
+    def blocking_engine(url):
+        reached.set()
+        release.wait(timeout=30)
+        return dash.open_engine(url)
+
+    surveyor = dash.Surveyor(tmp_path, engine_for=blocking_engine, lake_root=tmp_path / "absent")
+    with _serving(tmp_path, surveyor) as url:
+        assert reached.wait(timeout=10), "the worker never reached the database"
+        try:
+            yield url, release
+        finally:
+            release.set()
 
 
 def _get(url: str) -> tuple[int, str]:
@@ -87,24 +121,54 @@ PAGES = ("/", "/db/app", "/db/app/main/listings")
 def test_each_page_is_served_with_the_data_it_shows(served):
     status, index = _get(served + "/")
     assert status == 200 and 'href="/db/app"' in index
+    assert "<th>tables</th><th>size</th><th>updated</th>" in index and "surveying" not in index
     status, database = _get(served + "/db/app")
-    assert status == 200 and "listings" in database
+    assert status == 200 and "listings" in database and "1 tables" in database
     status, table = _get(served + "/db/app/main/listings?limit=1")
     assert status == 200 and "loft" in table and "studio" not in table
     assert _get(served + "/db/nowhere")[0] == 404
 
 
 @pytest.mark.dashboard_e2e
-def test_a_checkout_added_while_serving_appears_on_the_next_load(served, tmp_path):
+def test_a_checkout_added_while_serving_appears_then_is_surveyed(served, tmp_path):
     assert 'href="/db/late"' not in _get(served + "/")[1]
     _sqlite_checkout(tmp_path, "late")
-    assert 'href="/db/late"' in _get(served + "/")[1]
+    assert 'href="/db/late"' in _get(served + "/")[1]  # listed at once, surveyed next
+    deadline = time.monotonic() + 30
+    while "surveying" in (page := _get(served + "/db/late")[1]):
+        assert time.monotonic() < deadline, "the worker never surveyed the new checkout"
+        time.sleep(0.1)
+    assert "1 tables" in page
+
+
+@pytest.mark.dashboard_e2e
+def test_a_page_opened_before_the_survey_is_ready_waits_and_refreshes(held):
+    url, release = held
+    status, index = _get(url + "/")
+    assert status == 200 and 'href="/db/app"' in index
+    assert "surveying" in index and 'http-equiv="refresh"' in index
+    status, database = _get(url + "/db/app")
+    assert status == 200 and "surveying" in database and 'http-equiv="refresh"' in database
+    release.set()
+    deadline = time.monotonic() + 30
+    while "surveying" in (database := _get(url + "/db/app")[1]):
+        assert time.monotonic() < deadline, "the page never showed the finished survey"
+        time.sleep(0.1)
+    assert "1 tables" in database and 'http-equiv="refresh"' not in database
 
 
 @pytest.mark.dashboard_perf
 def test_every_page_answers_within_budget(served):
     budget = timing.budget_seconds(REPO_ROOT)
     slow = [said for page in PAGES if (said := timing.too_slow(served + page, budget))]
+    assert not slow, "\n".join(slow)
+
+
+@pytest.mark.dashboard_perf
+def test_every_page_answers_within_budget_while_the_survey_is_running(held):
+    url, _release = held
+    budget = timing.budget_seconds(REPO_ROOT)
+    slow = [said for page in PAGES if (said := timing.too_slow(url + page, budget))]
     assert not slow, "\n".join(slow)
 
 
