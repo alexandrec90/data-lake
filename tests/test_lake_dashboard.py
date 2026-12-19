@@ -882,7 +882,8 @@ def test_an_archive_survey_sums_what_it_knows_of_its_datasets():
 
     stamp = datetime(2026, 12, 5, tzinfo=UTC)
     survey = dash.ArchiveSurvey(
-        datetime.now(UTC), (dataset("a", 10, None), dataset("b", 5, stamp), dataset("c", None, None))
+        datetime.now(UTC),
+        (dataset("a", 10, None), dataset("b", 5, stamp), dataset("c", None, None)),
     )
     assert (survey.bytes, survey.updated) == (15, stamp)
     unknown = dash.ArchiveSurvey(datetime.now(UTC), (dataset("a", None, None),))

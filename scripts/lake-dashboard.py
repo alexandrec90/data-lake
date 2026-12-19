@@ -417,7 +417,9 @@ def updated_column(inspector: Any, schema: str, name: str, rows: int | None) -> 
     return best, columns[best]
 
 
-def latest(engine: Any, schema: str, name: str, column_name: str, column_type: Any) -> datetime | None:
+def latest(
+    engine: Any, schema: str, name: str, column_name: str, column_type: Any
+) -> datetime | None:
     """The newest value of one column, in UTC; None when it is empty, or takes longer than
     `UPDATED_MS` to read, or the database refuses."""
     from sqlalchemy import column, func, select, table, text
@@ -620,9 +622,7 @@ def survey_database(url: str, engine_for: Callable[[str], Any]) -> DatabaseSurve
     return DatabaseSurvey(now, tuple(sorted(tables, key=lambda t: (t.schema, t.name))), size)
 
 
-def survey_archive(
-    settings: EnvArchive, store_for: Callable[[EnvArchive], Any]
-) -> ArchiveSurvey:
+def survey_archive(settings: EnvArchive, store_for: Callable[[EnvArchive], Any]) -> ArchiveSurvey:
     """One archive's datasets and sizes; an unreachable pool is a survey holding its error."""
     now = datetime.now(UTC)
     try:
