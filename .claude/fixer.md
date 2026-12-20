@@ -46,7 +46,10 @@ it: the next fixer on this machine hits the same wall.
 **Admin rights are never a blocker.** Every PC's SSH login is an administrator's at High
 integrity: run the elevated command yourself with `ssh <host>`, and on this PC through a
 peer (`ssh <peer>`, then `ssh <this PC's hostname, lower-cased>`: no PC's fleet block in
-`~/.ssh/config` lists itself, and every peer's names it that way). A setting or secret another PC already has is copied
+`~/.ssh/config` lists itself, and every peer's names it that way). That hop can land in
+Windows PowerShell 5, which refuses `&&` and mangles quoting nested through two hops: put
+the commands in a `.ps1` on that PC and run it with
+`powershell -NoProfile -ExecutionPolicy Bypass -File <path>`. A setting or secret another PC already has is copied
 over SSH, never printed. A step written for "a person" anywhere else -- an install, an
 environment variable, an `rmdir`, a reboot, a disabled job -- is yours to take; the pass
 shows the owner only the four kinds above (`harness_triage.PERSON_ONLY`).
