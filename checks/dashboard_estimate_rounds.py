@@ -9,13 +9,16 @@ so on stderr, which devkit's gateway writes to its log of the dashboard's curren
 misses it, and that line is the only record of it.
 
 Prints `estimate_rounds = N`, the lines in that log saying a round showed TimescaleDB's
-estimate, and `rows_error_pct = N`, how far the row the page shows now is from
-`count(*)` (`checks/dashboard_hypertable.py` reads both). Standard library only.
+estimate; `loaded_counts = N`, the tries at `price_bars`' compressed-row sum that ran
+under a load on the database, so a run that never met one is not read as passing it; and
+`rows_error_pct = N`, how far the row the page shows now is from `count(*)`
+(`checks/dashboard_hypertable.py` reads both). Standard library only.
 """
 
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -29,11 +32,39 @@ ESTIMATE_SHOWN = "showing TimescaleDB's estimate"
 STARTED = "lake dashboard on http://"
 
 
-def estimate_rounds(log: str) -> int:
-    """Lines of the dashboard's log saying a round showed TimescaleDB's estimate."""
+# What the dashboard writes for each try at `price_bars`' compressed-row sum
+# (`compressed_rows` in scripts/lake-dashboard.py): counted in N s, or not counted after
+# N s and why.
+SUM_TRY = "lake-dashboard: public.price_bars: compressed rows of "
+COUNTED_IN = re.compile(r" counted in (\d+(?:\.\d+)?) s,")
+# Postgres's words when it cancels the sum at its statement timeout: load, unlike a refusal.
+CANCELLED = "canceling statement"
+# A try this slow ran under a load: the sum is 1 s warm and 4.3 s read cold from disk, and
+# took 18.8 and 25.1 s inside ibkr_trader's hourly sentiment scoring on 2026-12-20.
+LOADED_S = 10.0
+
+
+def _dashboard_lines(log: str) -> list[str]:
     if STARTED not in log:
         raise SystemExit("the log holds no lake dashboard run: nothing to count")
-    return sum(ESTIMATE_SHOWN in line for line in log.splitlines())
+    return log.splitlines()
+
+
+def estimate_rounds(log: str) -> int:
+    """Lines of the dashboard's log saying a round showed TimescaleDB's estimate."""
+    return sum(ESTIMATE_SHOWN in line for line in _dashboard_lines(log))
+
+
+def loaded_counts(log: str) -> int:
+    """Tries at `price_bars`' compressed-row sum that ran under a load on the database:
+    those that took `LOADED_S` or more, and those Postgres cancelled at its timeout."""
+    loaded = 0
+    for line in _dashboard_lines(log):
+        if not line.startswith(SUM_TRY):
+            continue
+        took = COUNTED_IN.search(line)
+        loaded += CANCELLED in line or (took is not None and float(took[1]) >= LOADED_S)
+    return loaded
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,8 +77,9 @@ def main(argv: list[str] | None = None) -> int:
     true_rows, true_newest = page.read_truth(page.database_url(args.env))
     error = page.measure(rows, updated, true_rows, true_newest)["rows_error_pct"]
     # Read after the page, so the run the page woke is the run counted.
-    count = estimate_rounds(args.log.read_text(encoding="utf-8", errors="replace"))
-    print(f"estimate_rounds = {count}")
+    log = args.log.read_text(encoding="utf-8", errors="replace")
+    print(f"estimate_rounds = {estimate_rounds(log)}")
+    print(f"loaded_counts = {loaded_counts(log)}")
     print(f"rows_error_pct = {error}")
     return 0
 

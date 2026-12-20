@@ -1080,6 +1080,42 @@ def test_compressed_rows_say_why_they_fell_back(capsys):
     assert f"try {dash.ROWS_TRIES} of {dash.ROWS_TRIES}" in err
 
 
+def test_compressed_rows_say_how_long_each_try_took(capsys, monkeypatch):
+    """dashboard-rows-under-load passed on a run whose log could not say whether any round
+    ran under load: a count that succeeded wrote nothing, a cancelled one no time."""
+    monkeypatch.setattr(dash, "_clock", iter([0.0, 30.0, 30.0, 48.8]).__next__)
+    connection = LoadedBatches([[], [], [(6_511_501,)]], cancels=1)
+    tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
+    assert dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars") == 6_511_501
+    cancelled, counted = capsys.readouterr().err.splitlines()
+    assert cancelled.startswith("lake-dashboard: public.price_bars: compressed rows of 1 ")
+    assert f"not counted after 30.0 s, try 1 of {dash.ROWS_TRIES}" in cancelled
+    assert f"counted in 18.8 s, try 2 of {dash.ROWS_TRIES}" in counted
+
+
+def test_the_rows_check_counts_what_the_dashboard_writes_under_load(capsys, monkeypatch):
+    """The check's `loaded_counts` reads the dashboard's own lines, so neither drifts."""
+    rounds = _check_script("dashboard_estimate_rounds.py")
+    monkeypatch.setattr(dash, "_clock", iter([0.0, 30.0, 30.0, 48.8, 50.0, 51.0]).__next__)
+    connection = LoadedBatches([[], [], [(6_511_501,)], [], [(6_511_501,)]], cancels=1)
+    tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
+    dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars")  # under load
+    dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars")  # quiet: 1 s
+    log = "\n".join([rounds.STARTED, capsys.readouterr().err])
+    assert rounds.loaded_counts(log) == 2
+
+
+def _check_script(name):
+    import importlib.util
+
+    path = Path(__file__).resolve().parent.parent / "checks" / name
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_hypertables_keep_timescales_estimate_when_a_chunks_rows_are_unknown():
     never_analyzed = (
         "public",

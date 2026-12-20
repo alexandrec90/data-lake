@@ -53,6 +53,7 @@ import importlib
 import json
 import sys
 import threading
+import time
 import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -92,6 +93,8 @@ ROWS_MS = 30_000
 # sum from 1 s to 19 and 25 s on 2026-12-20, and past 30 s four times that day. A second
 # try reads the batches the first one brought into memory.
 ROWS_TRIES = 2
+# What `compressed_rows` times each try by; a test swaps it for a fixed sequence.
+_clock = time.monotonic
 # Above this many rows a table's "last updated" column is chosen indexed-first, since
 # reading the max of an unindexed column scans the table.
 SCAN_ROWS = 1_000_000
@@ -491,7 +494,8 @@ def packed_rows(engine: Any, chunks: Sequence[Sequence[Any]], label: str) -> int
     """The rows in one hypertable's compressed tables: counted now, and kept in
     `_LAST_PACKED`; when this round's count is cancelled, the last one this run read,
     and stderr says when it was read; None when there is neither."""
-    packed = compressed_rows(engine, [(row[8], row[9]) for row in chunks if row[9] is not None])
+    tables = [(row[8], row[9]) for row in chunks if row[9] is not None]
+    packed = compressed_rows(engine, tables, label)
     if not chunks:
         return packed
     key = (str(getattr(engine, "url", "")), *(str(part) for part in chunks[0][:2]))
@@ -518,9 +522,17 @@ def updated_chunks(hypertable: Hypertable | None, column_name: str) -> tuple[tup
     return hypertable.chunks
 
 
-def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | None:
+def compressed_rows(
+    engine: Any, tables: Sequence[tuple[str, str]], label: str = "a hypertable"
+) -> int | None:
     """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when each of
     `ROWS_TRIES` takes past `ROWS_MS` or the database refuses, saying which on stderr.
+
+    Each try writes to stderr how long it took, counted or not. That time is how
+    `checks/dashboard-rows-under-load.toml` tells a round under a load on the database
+    from a quiet one: the sum took 1 s quiet and 19 to 25 s under ibkr_trader's hourly
+    sentiment scoring, and a check that cannot see which rounds met the load passes on a
+    run that never met it.
 
     A compressed row is a batch of up to a thousand that records how many it packs in
     `_ts_meta_count`, so the sum decompresses nothing: 1.2 s over `price_bars`'s 791,
@@ -541,7 +553,9 @@ def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | Non
         for schema, name in tables
     ]
     packed = union_all(*batches).subquery()
+    what = f"lake-dashboard: {label}: compressed rows of {len(tables)} compressed table(s)"
     for attempt in range(1, ROWS_TRIES + 1):
+        started = _clock()
         try:
             with engine.connect() as connection:
                 connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
@@ -549,11 +563,13 @@ def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | Non
         except _database_errors() as exc:  # too slow or refused: try again
             reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()[0]
             print(
-                f"lake-dashboard: compressed rows of {len(tables)} compressed table(s) not "
-                f"counted, try {attempt} of {ROWS_TRIES}: {type(exc).__name__}: {reason}",
+                f"{what} not counted after {_clock() - started:.1f} s, try {attempt} of "
+                f"{ROWS_TRIES}: {type(exc).__name__}: {reason}",
                 file=sys.stderr,
             )
             continue
+        took = _clock() - started
+        print(f"{what} counted in {took:.1f} s, try {attempt} of {ROWS_TRIES}", file=sys.stderr)
         return int(total or 0)
     return None
 
