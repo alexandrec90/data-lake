@@ -940,6 +940,14 @@ PRICE_BAR_CHUNKS = [
 PRICE_BAR_SIZE = [("public", "price_bars", 643_710_976, 699_178)]
 
 
+@pytest.fixture(autouse=True)
+def _no_last_count():
+    """Each test starts as a fresh run: no hypertable counted yet."""
+    dash._LAST_PACKED.clear()
+    yield
+    dash._LAST_PACKED.clear()
+
+
 def test_hypertables_count_compressed_rows_from_their_batches():
     """The QA fail of #176: 699,178 shown for 6,537,115 rows."""
     connection = FakeConnection([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], [(6_511_501,)]])
@@ -959,17 +967,70 @@ def test_hypertables_count_compressed_rows_from_their_batches():
     assert "compress_hyper_2_1581_chunk" in connection.sent[4]
 
 
-def test_hypertables_keep_timescales_estimate_when_the_batches_cannot_be_read():
-    from sqlalchemy.exc import OperationalError
+class LoadedBatches(FakeConnection):
+    """Postgres under a load that outlasts the sum's budget for the next `cancels` reads
+    of the batches: ibkr_trader's hourly sentiment scoring took it from 1 s to 19 and 25 s
+    on 2026-12-20, and past 30 s four times that day."""
 
-    class SlowBatches(FakeConnection):
-        def execute(self, statement):
-            if "_ts_meta_count" in str(statement):
-                raise OperationalError(str(statement), {}, Exception("statement timeout"))
-            return super().execute(statement)
+    def __init__(self, answers, cancels=0):
+        super().__init__(answers)
+        self.cancels = cancels
 
-    connection = SlowBatches([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, []])
+    def execute(self, statement):
+        from sqlalchemy.exc import OperationalError
+
+        sql = str(statement)
+        if "_ts_meta_count" in sql and self.cancels > 0:
+            self.cancels -= 1
+            self.sent.append(sql)
+            raise OperationalError(sql, {}, Exception("canceling statement due to timeout"))
+        return super().execute(statement)
+
+
+def a_round(connection, *counts):
+    """One survey round's `price_bars` rows: `_hypertables`' three reads, then `counts`,
+    the answers to each try of the sum (a `SET LOCAL`'s, then the sum's when it is not
+    cancelled)."""
+    connection.answers += [[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, *counts]
     [bars] = dash._hypertables(FakeEngine(connection)).values()
+    return bars.rows
+
+
+def test_hypertables_keep_timescales_estimate_when_the_batches_cannot_be_read(capsys):
+    """A run's first round whose every try is cancelled has no exact count to keep."""
+    connection = LoadedBatches([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], []], cancels=2)
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 699_178
+    assert "public.price_bars: showing TimescaleDB's estimate" in capsys.readouterr().err
+
+
+def test_a_round_whose_count_is_cancelled_keeps_the_last_exact_count(capsys):
+    """The QA fail of #183: rounds under load showed 699,178 of 6,537,259."""
+    connection = LoadedBatches([])
+    assert a_round(connection, [], [(6_511_501,)]) == 6_537_115
+    connection.cancels = 2
+    assert a_round(connection, [], []) == 6_537_115
+    err = capsys.readouterr().err
+    assert "public.price_bars: showing the compressed rows counted at" in err
+    assert "TimescaleDB's estimate" not in err
+
+
+def test_a_cancelled_count_is_tried_again():
+    connection = LoadedBatches(
+        [[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], [], [(6_511_501,)]], cancels=1
+    )
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars.rows == 6_537_115
+    assert sum("_ts_meta_count" in sql for sql in connection.sent) == 2
+
+
+def test_the_last_count_is_kept_per_database():
+    """A count read from one database never stands in for another's."""
+    assert a_round(LoadedBatches([]), [], [(6_511_501,)]) == 6_537_115
+    other = LoadedBatches([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], []], cancels=2)
+    engine = FakeEngine(other)
+    engine.url = "postgresql://u:***@127.0.0.1:5442/d2"
+    [bars] = dash._hypertables(engine).values()
     assert bars.rows == 699_178
 
 
@@ -1009,13 +1070,14 @@ def test_hypertables_count_compressed_rows_read_cold():
 
 
 def test_compressed_rows_say_why_they_fell_back(capsys):
-    connection = ColdBatches([[]])
+    connection = ColdBatches([[]] * dash.ROWS_TRIES)
     connection.READ_MS = 10 * dash.ROWS_MS
     tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
     assert dash.compressed_rows(FakeEngine(connection), tables) is None
     err = capsys.readouterr().err
     assert "compressed rows" in err and "canceling statement due to timeout" in err
     assert "1 compressed table" in err
+    assert f"try {dash.ROWS_TRIES} of {dash.ROWS_TRIES}" in err
 
 
 def test_hypertables_keep_timescales_estimate_when_a_chunks_rows_are_unknown():
