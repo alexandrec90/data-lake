@@ -478,23 +478,35 @@ def hypertable_rows(engine: Any, chunks: Sequence[Sequence[Any]], approximate: A
     name at 8 and 9.
     """
     heaps = [estimate_rows(row[5], row[6], row[7]) for row in chunks]
-    packed = compressed_rows(engine, [(row[8], row[9]) for row in chunks if row[9] is not None])
     label = ".".join(str(part) for part in chunks[0][:2]) if chunks else "a hypertable"
-    key = (str(getattr(engine, "url", "")), *(str(part) for part in chunks[0][:2]))
-    if chunks and packed is not None:
-        _LAST_PACKED[key] = (packed, datetime.now(UTC))
-    elif chunks and key in _LAST_PACKED:
-        packed, read_at = _LAST_PACKED[key]
-        print(
-            f"lake-dashboard: {label}: showing the compressed rows counted at "
-            f"{read_at:%Y-%m-%d %H:%M:%S} UTC",
-            file=sys.stderr,
-        )
+    packed = packed_rows(engine, chunks, label)
     if packed is None or None in heaps:
         if approximate is not None:
             print(f"lake-dashboard: {label}: showing TimescaleDB's estimate", file=sys.stderr)
         return None if approximate is None else int(approximate)
     return packed + sum(h for h in heaps if h is not None)
+
+
+def packed_rows(engine: Any, chunks: Sequence[Sequence[Any]], label: str) -> int | None:
+    """The rows in one hypertable's compressed tables: counted now, and kept in
+    `_LAST_PACKED`; when this round's count is cancelled, the last one this run read,
+    and stderr says when it was read; None when there is neither."""
+    packed = compressed_rows(engine, [(row[8], row[9]) for row in chunks if row[9] is not None])
+    if not chunks:
+        return packed
+    key = (str(getattr(engine, "url", "")), *(str(part) for part in chunks[0][:2]))
+    if packed is not None:
+        _LAST_PACKED[key] = (packed, datetime.now(UTC))
+        return packed
+    if key not in _LAST_PACKED:
+        return None
+    packed, read_at = _LAST_PACKED[key]
+    print(
+        f"lake-dashboard: {label}: showing the compressed rows counted at "
+        f"{read_at:%Y-%m-%d %H:%M:%S} UTC",
+        file=sys.stderr,
+    )
+    return packed
 
 
 def updated_chunks(hypertable: Hypertable | None, column_name: str) -> tuple[tuple[str, str], ...]:

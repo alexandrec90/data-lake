@@ -1112,6 +1112,27 @@ def test_hypertable_rows_without_any_estimate_are_unknown():
     assert dash.hypertable_rows(FakeEngine(FakeConnection([])), never_analyzed, None) is None
 
 
+def test_packed_rows_keeps_a_count_and_stands_it_in_for_a_cancelled_one(capsys):
+    connection = LoadedBatches([[], [(6_511_501,)]])
+    engine = FakeEngine(connection)
+    assert dash.packed_rows(engine, PRICE_BAR_CHUNKS, "public.price_bars") == 6_511_501
+    connection.answers += [[]] * dash.ROWS_TRIES
+    connection.cancels = dash.ROWS_TRIES
+    assert dash.packed_rows(engine, PRICE_BAR_CHUNKS, "public.price_bars") == 6_511_501
+    assert "public.price_bars: showing the compressed rows counted at" in capsys.readouterr().err
+
+
+def test_packed_rows_cancelled_with_no_earlier_count_are_unknown(capsys):
+    engine = FakeEngine(LoadedBatches([[]] * dash.ROWS_TRIES, cancels=dash.ROWS_TRIES))
+    assert dash.packed_rows(engine, PRICE_BAR_CHUNKS, "public.price_bars") is None
+    assert "showing the compressed rows counted at" not in capsys.readouterr().err
+
+
+def test_packed_rows_of_no_chunks_is_zero_and_remembers_nothing():
+    assert dash.packed_rows(FakeEngine(FakeConnection([])), [], "a hypertable") == 0
+    assert dash._LAST_PACKED == {}
+
+
 def test_compressed_rows_of_no_tables_is_zero_without_a_query():
     connection = FakeConnection([])
     assert dash.compressed_rows(FakeEngine(connection), []) == 0
