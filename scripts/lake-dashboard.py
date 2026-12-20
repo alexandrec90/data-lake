@@ -31,7 +31,8 @@ table and an index probe per table, so a background `Surveyor` computes them eve
 - **TimescaleDB** keeps a hypertable's rows in chunk tables under `_timescaledb_*`
   schemas, so the parent reads as empty and each compressed chunk as empty too. Those
   schemas are hidden and the parent is given `hypertable_size`, and rows summed over its
-  chunks, a compressed one's from its batches' own counts (`compressed_rows`). Its
+  chunks, a compressed one's from its batches' own counts (`compressed_rows`), or the
+  last such count when a round's read of them is cancelled. Its
   "updated", when the column is the time it is partitioned on, is read from its newest
   chunk holding a row rather than across every compressed one.
 
@@ -87,6 +88,10 @@ UPDATED_MS = 5_000
 # reads every compressed batch, not one index probe: 529 MB for ibkr_trader's price_bars,
 # 4.3 s from disk and 0.8 s cached on 2026-12-19, and a wake's first round reads it cold.
 ROWS_MS = 30_000
+# A load on the database can outlast that: ibkr_trader's hourly sentiment scoring took the
+# sum from 1 s to 19 and 25 s on 2026-12-20, and past 30 s four times that day. A second
+# try reads the batches the first one brought into memory.
+ROWS_TRIES = 2
 # Above this many rows a table's "last updated" column is chosen indexed-first, since
 # reading the max of an unindexed column scans the table.
 SCAN_ROWS = 1_000_000
@@ -455,16 +460,39 @@ def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
     return found
 
 
+# The last exact `compressed_rows` of each hypertable, by database URL (its password
+# masked) and name, with when it was read. A round whose count is cancelled shows this
+# rather than TimescaleDB's estimate: compressed batches change only when a chunk is
+# (re)compressed, so it is still close, and the estimate was 89% low on 2026-12-20.
+_LAST_PACKED: dict[tuple[str, str, str], tuple[int, datetime]] = {}
+
+
 def hypertable_rows(engine: Any, chunks: Sequence[Sequence[Any]], approximate: Any) -> int | None:
     """One hypertable's rows: each chunk's own estimate plus its compressed table's
-    batches, or TimescaleDB's `approximate` when either is unknown.
+    batches. When the batches cannot be counted this round, the last count of them this
+    run read stands in; TimescaleDB's `approximate` only when there is none, or a chunk's
+    own estimate is unknown, and stderr says so.
 
-    `chunks` are rows of `_CHUNKS`: `n_live_tup`, `reltuples` and heap bytes at 5 to 7,
-    the compressed table's schema and name at 8 and 9.
+    `chunks` are rows of `_CHUNKS`: the hypertable's schema and name at 0 and 1,
+    `n_live_tup`, `reltuples` and heap bytes at 5 to 7, the compressed table's schema and
+    name at 8 and 9.
     """
     heaps = [estimate_rows(row[5], row[6], row[7]) for row in chunks]
     packed = compressed_rows(engine, [(row[8], row[9]) for row in chunks if row[9] is not None])
+    label = ".".join(str(part) for part in chunks[0][:2]) if chunks else "a hypertable"
+    key = (str(getattr(engine, "url", "")), *(str(part) for part in chunks[0][:2]))
+    if chunks and packed is not None:
+        _LAST_PACKED[key] = (packed, datetime.now(UTC))
+    elif chunks and key in _LAST_PACKED:
+        packed, read_at = _LAST_PACKED[key]
+        print(
+            f"lake-dashboard: {label}: showing the compressed rows counted at "
+            f"{read_at:%Y-%m-%d %H:%M:%S} UTC",
+            file=sys.stderr,
+        )
     if packed is None or None in heaps:
+        if approximate is not None:
+            print(f"lake-dashboard: {label}: showing TimescaleDB's estimate", file=sys.stderr)
         return None if approximate is None else int(approximate)
     return packed + sum(h for h in heaps if h is not None)
 
@@ -479,8 +507,8 @@ def updated_chunks(hypertable: Hypertable | None, column_name: str) -> tuple[tup
 
 
 def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | None:
-    """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when that
-    takes past `ROWS_MS` or the database refuses, saying which on stderr.
+    """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when each of
+    `ROWS_TRIES` takes past `ROWS_MS` or the database refuses, saying which on stderr.
 
     A compressed row is a batch of up to a thousand that records how many it packs in
     `_ts_meta_count`, so the sum decompresses nothing: 1.2 s over `price_bars`'s 791,
@@ -501,19 +529,21 @@ def compressed_rows(engine: Any, tables: Sequence[tuple[str, str]]) -> int | Non
         for schema, name in tables
     ]
     packed = union_all(*batches).subquery()
-    try:
-        with engine.connect() as connection:
-            connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
-            total = connection.execute(select(func.sum(packed.c.n))).scalar()
-    except _database_errors() as exc:  # too slow or refused: the caller's estimate stands
-        reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()[0]
-        print(
-            f"lake-dashboard: compressed rows of {len(tables)} compressed table(s) not "
-            f"counted, showing TimescaleDB's estimate: {type(exc).__name__}: {reason}",
-            file=sys.stderr,
-        )
-        return None
-    return int(total or 0)
+    for attempt in range(1, ROWS_TRIES + 1):
+        try:
+            with engine.connect() as connection:
+                connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
+                total = connection.execute(select(func.sum(packed.c.n))).scalar()
+        except _database_errors() as exc:  # too slow or refused: try again
+            reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()[0]
+            print(
+                f"lake-dashboard: compressed rows of {len(tables)} compressed table(s) not "
+                f"counted, try {attempt} of {ROWS_TRIES}: {type(exc).__name__}: {reason}",
+                file=sys.stderr,
+            )
+            continue
+        return int(total or 0)
+    return None
 
 
 def updated_column(inspector: Any, schema: str, name: str, rows: int | None) -> Any:
