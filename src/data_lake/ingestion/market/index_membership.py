@@ -4,10 +4,11 @@ A backtest that starts from today's constituents only ever holds the survivors, 
 inflates every stock strategy. This connector stores *who was in the index on each date* as
 one row per membership span, so a consumer can build the universe as of any day.
 
-Source: ``sp500_ticker_start_end.csv`` — columns ``ticker,start_date,end_date``, an empty end
-meaning a current member. Tickers are as spelled during the span: a rename is a new span,
-and class shares keep their dot (``BRK.B``). Nothing here guesses that two spans are the same
-company; see :mod:`data_lake.ingestion.market.index_pricing`.
+Source: ``S&P 500 Ticker Intervals.csv`` (``sp500_ticker_start_end.csv`` until December 2026)
+— columns ``ticker,company,start_date,end_date``. ``end_date`` is the first day the ticker was
+no longer a member, empty for a current one. Tickers are as spelled during the span: a rename
+is a new span, and class shares keep their dot (``BRK.B``). Nothing here guesses that two
+spans are the same company; see :mod:`data_lake.ingestion.market.index_pricing`.
 """
 
 import csv
@@ -31,7 +32,7 @@ __all__ = [
 ]
 
 SP500_START_END_URL = (
-    "https://raw.githubusercontent.com/fja05680/sp500/master/sp500_ticker_start_end.csv"
+    "https://raw.githubusercontent.com/fja05680/sp500/master/S%26P%20500%20Ticker%20Intervals.csv"
 )
 INDEX_CODE = "SP500"
 
