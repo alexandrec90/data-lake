@@ -6,8 +6,9 @@ on a runner. What is left here needs **this PC**: the pool's keys, which only a 
 or a consumer checkout beside it holds, and the user's own archive, which is the thing
 under test. Both tests only read it, so nothing here writes to the shared bucket.
 
-**A desktop being off is not a red.** Reads keep working with a PC away, and the copies
-asserted are capped at the PCs the master can see, since a fixer cannot switch one on.
+**A desktop being off is not a red.** Reads keep working with a PC away, and a copy that
+may be on one that is off is not counted as missing (`_pool.assert_copies`), since a fixer
+cannot switch one on.
 
 Credentials come from this PC's pool home, or from a sibling `.env` on a volume node, and
 never reach a test's repr: see `Pool.settings`.
@@ -83,6 +84,9 @@ def pool() -> Pool:
         pytest.fail(f"no pool keys: no s3.json in {home} and no consumer .env holding them")
     node = sn._read_node(home)
     topology = sn._get_json(f"http://{node.primary}:{sn.MASTER_PORT}/dir/status")
+    hosts = sn.topology_hosts(topology)
+    # Only the primary records its peers; a volume node asserts with nobody away.
+    peers = sn._read_json(home / "peers.json", []) if node.role == "primary" else []
     placement = sn.bucket_replication(sn.BUCKETS, node.replication)[BUCKET]
     return Pool(
         settings=lake_settings(
@@ -94,14 +98,15 @@ def pool() -> Pool:
             archive_s3_secret_access_key=keys[1],
         ),
         primary=node.primary,
-        hosts=tuple(sorted(sn.topology_hosts(topology))),
+        hosts=tuple(sorted(hosts)),
         copies=1 + sum(int(digit) for digit in placement),
+        away=tuple(sorted(set(peers) - set(hosts))),
     )
 
 
 def test_every_catalogued_dataset_reads_back_from_two_pcs(pool):
     """The shared bucket as consumers find it: each manifest parses, its smallest partition
-    decodes, and that partition is held by as many PCs as the placement promises. Read
+    decodes, and that partition has the copies the placement promises. Read
     through `load_manifest`, since `load_catalog` skips an unreadable one on purpose."""
     found = store(pool.settings)
     names = list_datasets(found)

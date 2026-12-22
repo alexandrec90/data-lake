@@ -32,10 +32,8 @@ class Pool:
     hosts: tuple[str, ...]
     # How many PCs the archive bucket's placement wants a copy on.
     copies: int
-
-    @property
-    def pc_away(self) -> bool:
-        return len(self.hosts) < self.copies
+    # The storage PCs the primary has recorded that the master cannot see: the ones off.
+    away: tuple[str, ...] = ()
 
 
 def store(settings: FakeLakeSettings) -> S3ObjectStore:
@@ -44,8 +42,8 @@ def store(settings: FakeLakeSettings) -> S3ObjectStore:
     return found
 
 
-def holders(pool: Pool, key: str) -> list[set[str]]:
-    """For each chunk of `key`, the PCs a copy of it is on, as the filer and master say."""
+def holders(pool: Pool, key: str) -> list[tuple[int, set[str]]]:
+    """For each chunk of `key`, its volume and the PCs that are on and hold a copy of it."""
     path = urllib.parse.quote(f"/buckets/{BUCKET}/{key}", safe="/=")
     url = f"http://{pool.primary}:{sn.FILER_PORT}{path}?metadata=true"
     request = urllib.request.Request(url, headers={"Accept": "application/json"})
@@ -57,11 +55,39 @@ def holders(pool: Pool, key: str) -> list[set[str]]:
         volume = chunk["file_id"].partition(",")[0]
         master = f"http://{pool.primary}:{sn.MASTER_PORT}"
         located = sn._get_json(f"{master}/dir/lookup?volumeId={volume}")
-        found.append({entry["url"].rpartition(":")[0] for entry in located["locations"]})
+        on = {entry["url"].rpartition(":")[0] for entry in located["locations"]}
+        found.append((int(volume), on))
     return found
 
 
+def placed_copies(status: dict) -> dict[int, int]:
+    """How many copies each volume was placed with, from the master's `/vol/status`."""
+    return {
+        volume["Id"]: 1 + sum(volume["ReplicaPlacement"].values())
+        for racks in status["Volumes"]["DataCenters"].values()
+        for nodes in racks.values()
+        for volumes in nodes.values()
+        for volume in volumes or []
+    }
+
+
 def assert_copies(pool: Pool, key: str) -> None:
-    wanted = min(pool.copies, len(pool.hosts))
-    for chunk_holders in holders(pool, key):
-        assert len(chunk_holders) >= wanted, f"{key} is on {chunk_holders}, wanted {wanted} PCs"
+    """Every chunk of `key` is on as many PCs as the bucket's placement promises.
+
+    Counting the PCs that are on is not enough to excuse a PC that is off: with two of
+    three on, a volume shared with the third shows one holder and has both its copies. The
+    master forgets what a PC held once it leaves, so a missing copy is put down to one that
+    is away only if the volume was placed with that copy. One written as `000` never had
+    it, and is short whoever is off.
+    """
+    wanted = min(pool.copies, len(pool.hosts) + len(pool.away))
+    short = [(volume, on) for volume, on in holders(pool, key) if len(on) < wanted]
+    if not short:
+        return
+    placed = placed_copies(sn._get_json(f"http://{pool.primary}:{sn.MASTER_PORT}/vol/status"))
+    for volume, on in short:
+        excused = on and len(on) + len(pool.away) >= wanted and placed[volume] >= wanted
+        assert excused, (
+            f"{key} is on {on}, wanted {wanted} PCs "
+            f"(volume {volume} placed with {placed.get(volume)}, away: {pool.away})"
+        )
