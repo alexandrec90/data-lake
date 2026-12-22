@@ -254,8 +254,8 @@ uv run mypy src
   missing-key, master-status and archive round-trip tests live here.
 - **`tests/test_e2e_pool.py`** — the other exception, marked `local`, so only
   `scripts/e2e.py` runs it, nightly on this PC. It reads the user's real archive on the
-  pool, so it needs a pool PC's keys, and it writes nothing. The copies it asserts are
-  capped at the PCs that are on, because a fixer cannot switch one on.
+  pool, so it needs a pool PC's keys, and it writes nothing. A copy that
+  may be on a PC that is off is not a red, because a fixer cannot switch one on.
 - **`tests/`** — this package's own. **No network, no real bucket, no database**:
   provider clients are faked, storage is a temp directory, and the session is in-memory
   SQLite injected per call. `tests/_lake_env.py` holds the one settings object the suite

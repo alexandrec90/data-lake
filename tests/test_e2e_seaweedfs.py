@@ -32,7 +32,7 @@ import pytest
 from sqlalchemy import select
 
 from _db import make_session_scope
-from _pool import BUCKET, Pool, assert_copies, sn, store
+from _pool import BUCKET, Pool, assert_copies, holders, placed_copies, sn, store
 from data_lake.archive.bars import archive_price_bars, restore_price_bars
 from data_lake.archive.catalog import load_manifest
 from data_lake.archive.lens import connect_lens
@@ -112,6 +112,9 @@ def _create_bucket(settings: FakeLakeSettings, deadline: float) -> None:
 def pool(tmp_path_factory) -> Iterator[Pool]:
     """A one-node pool, started for this module and stopped after it."""
     weed = _weed()
+    # The real pool's primary listens on loopback too, and every test here would reach it.
+    if sn._master_answers(HOST):
+        pytest.fail(f"a SeaweedFS master already runs on {HOST}: run this tier off the primary")
     home: Path = tmp_path_factory.mktemp("seaweedfs")
     for name in ("data", "logs"):
         (home / name).mkdir()
@@ -198,9 +201,20 @@ def test_runner_args_fails_on_a_flag_the_pool_stopped_passing():
 
 
 def test_the_master_lists_the_primary_among_its_volume_servers(pool):
-    """Pins the `/dir/status` shape `storage-node.py status` and `pc_away` both parse: a
+    """Pins the `/dir/status` shape `storage-node.py status` and `Pool.hosts` both parse: a
     weed upgrade that moved it would read as every PC being off."""
     assert pool.primary in pool.hosts
+
+
+def test_the_master_says_how_many_copies_a_volume_was_placed_with(pool, scratch):
+    """Pins the `/vol/status` shape `assert_copies` reads when a PC is off, which the real
+    pool only exercises on the nights one is. This one-node pool places every volume `000`."""
+    _, found = scratch
+    found.put_bytes("placed.bin", b"placed")
+    status = sn._get_json(f"http://{pool.primary}:{sn.MASTER_PORT}/vol/status")
+    volumes = {volume for volume, _ in holders(pool, f"{found.prefix}/placed.bin")}
+    placed = placed_copies(status)
+    assert {placed[volume] for volume in volumes} == {1}
 
 
 def test_a_missing_key_reads_as_missing(scratch):
