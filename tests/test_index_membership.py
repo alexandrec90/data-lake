@@ -1,5 +1,6 @@
 from datetime import date
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -46,6 +47,24 @@ def test_parse_reads_spans_and_open_ends():
 def test_parse_rejects_malformed_files(text, match):
     with pytest.raises(ValueError, match=match):
         im.parse_start_end_csv(text)
+
+
+def test_fetch_downloads_the_file_under_its_december_2026_name(monkeypatch):
+    # Upstream renamed `sp500_ticker_start_end.csv`, whose URL has answered 404 since, and
+    # the new name holds an ampersand and spaces that must reach the server percent-encoded.
+    served = b"/fja05680/sp500/master/S%26P%20500%20Ticker%20Intervals.csv"
+    body = "ticker,company,start_date,end_date\n" + "".join(
+        f'F{i:03d},"Filler, Inc.",2000-01-01,\n' for i in range(im.MIN_CURRENT_MEMBERS)
+    )
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        found = request.url.raw_path == served
+        return httpx.Response(200, text=body) if found else httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(upstream)) as client:
+        monkeypatch.setattr(im.httpx, "get", client.get)
+        connector = im.Sp500MembershipConnector(session_factory=make_session_scope())
+        assert connector.fetch() == im.MIN_CURRENT_MEMBERS
 
 
 def test_fetch_upserts_moves_end_dates_and_deletes_stale_rows(monkeypatch):
