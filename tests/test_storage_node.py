@@ -1691,6 +1691,18 @@ def test_promote_refuses_a_backup_node(tmp_path):
         sn.promote(_home(tmp_path, BACKUP), None)
 
 
+def test_backup_status_names_the_source_the_folder_and_the_seed_state(tmp_path):
+    line = sn.backup_status(tmp_path, BACKUP)
+    assert f"/buckets/data-lake from {BACKUP.primary} into {tmp_path / 'backup'}" in line
+    assert line.endswith("seeding (first walk)")
+    marker = tmp_path / sn.SEEDED_FILE
+    marker.write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    assert sn.backup_status(tmp_path, BACKUP).endswith("resuming from its checkpoint")
+    # Seeded from a primary since replaced: it is walking the new one's tree.
+    marker.write_text(json.dumps({"primary": "100.9.9.9"}), encoding="utf-8")
+    assert sn.backup_status(tmp_path, BACKUP).endswith("seeding (first walk)")
+
+
 def test_status_on_a_backup_node_says_whether_it_is_seeded(tmp_path, monkeypatch, capsys):
     home = _home(tmp_path, BACKUP)
     asked: list[str] = []
