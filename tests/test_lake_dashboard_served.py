@@ -158,6 +158,58 @@ def test_a_page_opened_before_the_survey_is_ready_waits_and_refreshes(held):
 
 
 @pytest.mark.dashboard_perf
+def test_a_woken_dashboard_answers_while_its_imports_still_run(tmp_path, monkeypatch):
+    """The wake at 22:30 on 2026-12-22, through `main`: the port was bound, the imports ran
+    before `serve_forever` on a PC at 100% CPU, and the acceptance check's request sat in
+    the backlog until its 30 s ran out (`TimeoutError: timed out`)."""
+    _sqlite_checkout(tmp_path, "app")
+    importing, imported = threading.Event(), threading.Event()
+    servers = []
+
+    def slow_imports():
+        importing.set()
+        imported.wait(timeout=30)
+
+    class Server(dash.ThreadingHTTPServer):
+        def __init__(self, *args):
+            super().__init__(*args)
+            servers.append(self)
+
+    def no_import(*_args):
+        raise AssertionError("a page imported SQLAlchemy while the worker was importing it")
+
+    monkeypatch.setattr(dash, "warm_imports", slow_imports)
+    monkeypatch.setattr(dash, "ThreadingHTTPServer", Server)
+    monkeypatch.setattr(dash, "REPO_ROOT", tmp_path / "absent")
+    argv = ["--port", "0", "--root", str(tmp_path)]
+    running = threading.Thread(target=dash.main, args=(argv,), daemon=True)
+    running.start()
+    try:
+        assert importing.wait(timeout=10), "the imports never started"
+        url = f"http://127.0.0.1:{servers[0].server_address[1]}"
+        budget = timing.budget_seconds(REPO_ROOT)
+        with monkeypatch.context() as patch:
+            patch.setattr(dash, "safe_url", no_import)
+            patch.setattr(dash, "open_engine", no_import)
+            slow = [said for p in PAGES if (said := timing.too_slow(url + p, budget))]
+            assert not slow, "\n".join(slow)
+            for target in PAGES:
+                status, body = _get(url + target)
+                assert status == 200 and "surveying" in body and 'http-equiv="refresh"' in body
+        imported.set()
+        deadline = time.monotonic() + 30
+        while "surveying" in (database := _get(url + "/db/app")[1]):
+            assert time.monotonic() < deadline, "the page never showed the finished survey"
+            time.sleep(0.1)
+        assert "listings" in database
+    finally:
+        imported.set()
+        servers[0].shutdown()
+        running.join(timeout=15)
+    assert not running.is_alive()
+
+
+@pytest.mark.dashboard_perf
 def test_every_page_answers_within_budget(served):
     budget = timing.budget_seconds(REPO_ROOT)
     slow = [said for page in PAGES if (said := timing.too_slow(served + page, budget))]

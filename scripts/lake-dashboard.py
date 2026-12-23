@@ -78,7 +78,7 @@ STATEMENT_MS = 15_000
 SURVEY_SECONDS = 300
 SURVEY_WORKERS = 4
 # What the workers and the page requests import on first use, imported once by
-# `warm_imports` before any of those threads runs. `data_lake.archive.store` pulls in
+# `warm_imports` before any of those threads imports. `data_lake.archive.store` pulls in
 # `sqlalchemy.orm` through `data_lake`, and botocore is the archive's S3 client.
 WARM_MODULES = ("sqlalchemy", "sqlalchemy.orm", "data_lake.archive.store", "botocore.exceptions")
 # A page still waiting on its first survey reloads itself this often.
@@ -292,7 +292,9 @@ def _archive_errors() -> tuple[type[BaseException], ...]:
 
 
 def warm_imports(modules: Iterable[str] = WARM_MODULES) -> None:
-    """Import `modules` on the calling thread, before any worker or request thread runs.
+    """Import `modules` on the calling thread, before any other thread imports one: the
+    surveyor's thread calls it before its first round, and until it is done `answer` draws
+    only a page that waits.
 
     Python locks each module while it imports it, so threads importing one package for the
     first time at once can deadlock on its locks, and Python breaks that by handing one
@@ -873,6 +875,8 @@ class Surveyor:
         self._stop = threading.Event()
         self._surveyed = threading.Event()
         self._thread: threading.Thread | None = None
+        # True from `start` until the worker's `warm_imports` is done.
+        self.warming = False
 
     def _get(self, key: tuple[str, str]) -> Any:
         with self._lock:
@@ -928,6 +932,22 @@ class Surveyor:
         """Whether a first round finished within `timeout` seconds."""
         return self._surveyed.wait(timeout)
 
+    def _run(self) -> None:
+        """The worker thread: import what every later thread needs, then the rounds. A
+        broken install is logged at once and the rounds still run: each survey meets the
+        error again and its page shows it, where no round would say "surveying" forever."""
+        began = _clock()
+        try:
+            warm_imports()
+            said = f"imports warmed in {_clock() - began:.1f} s"
+            print(f"lake-dashboard: {said}", file=sys.stderr, flush=True)
+        except Exception:
+            traceback.print_exc(file=sys.stderr)
+            raise
+        finally:
+            self.warming = False
+            self._loop()
+
     def _loop(self) -> None:
         while not self._stop.is_set():
             self._wake.clear()
@@ -936,10 +956,15 @@ class Surveyor:
             self._wake.wait(self.interval)
 
     def start(self) -> Surveyor:
-        """Start the rounds. `main` calls this before serving, so `warm_imports` runs on its
-        thread before any worker or page request can import."""
-        warm_imports()
-        self._thread = threading.Thread(target=self._loop, name="lake-surveyor", daemon=True)
+        """Start the worker and return at once, so `main` serves while it imports.
+
+        The imports take 1.3 s on an idle PC and longer on a loaded one. Run here, they left
+        the requests of the wake at 22:30 on 2026-12-22 unanswered in the socket's backlog,
+        and that wake outlasted the 30 s its caller waited. `warming` is set before the
+        thread starts, and `answer` imports nothing while it is, so no request races the
+        worker's imports (`warm_imports`)."""
+        self.warming = True
+        self._thread = threading.Thread(target=self._run, name="lake-surveyor", daemon=True)
         self._thread.start()
         return self
 
@@ -1256,12 +1281,22 @@ def route(
 # --- the server ------------------------------------------------------------------------
 
 
+def answer(target: str, root: Path, surveys: Surveyor | None = None) -> tuple[int, str]:
+    """`route` over the checkouts under `root`, discovered per request: a `.env` edited
+    while the dashboard is awake is seen on the next page load, with no restart, and
+    surveyed on the next round.
+
+    While the worker is still importing, every target is a page that waits and reloads:
+    drawing any other needs a module the worker may be halfway through."""
+    if surveys is not None and surveys.warming:
+        return 200, page("Data lake", f"<p>{PENDING}</p>", refresh=True)
+    return route(target, discover(root), surveys=surveys)
+
+
 def make_handler(root: Path, surveys: Surveyor | None = None) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # the name http.server dispatches to
-            # Discovered per request: a `.env` edited while the dashboard is awake is
-            # seen on the next page load, with no restart, and surveyed on the next round.
-            status, body = route(self.path, discover(root), surveys=surveys)
+            status, body = answer(self.path, root, surveys)
             data = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
