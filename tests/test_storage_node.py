@@ -1426,8 +1426,12 @@ def test_wait_for_filer_gives_up_at_the_deadline(monkeypatch):
 def test_a_one_node_pool_configures_every_bucket_as_one_copy(tmp_path, monkeypatch, capsys):
     calls = _Calls()
     monkeypatch.setattr(sn.subprocess, "run", calls)
+    monkeypatch.setattr(sn, "_get_json", lambda url, timeout=10: _topology(f"{PROMOTED.ip}:8080"))
     sn.configure_buckets([], _home(tmp_path, PROMOTED))
-    assert calls.inputs == [sn.bucket_script({"data-lake": "000", "raw-dumps": "000"})]
+    assert calls.inputs == [
+        sn.bucket_script({"data-lake": "000", "raw-dumps": "000"}),
+        sn.RELABEL_SCRIPT,
+    ]
     assert "one copy" in capsys.readouterr().err
 
 
@@ -1460,3 +1464,239 @@ def test_back_to_two_copies_restarts_the_master_and_recopies_the_volumes(tmp_pat
     # The master's default is a start flag: the restart must see the new node.json.
     assert restarts == ["001"]
     assert calls.inputs == [sn.bucket_script(sn.BUCKETS, {}), sn.reprotect_script(sn.BUCKETS)]
+
+
+# --- going to one copy: relabelling waits for the other nodes to leave -------------
+
+
+def test_relabel_waits_until_the_primary_is_the_only_storage_node():
+    assert sn.relabel_now([PRIMARY.ip], PRIMARY.ip)
+    assert not sn.relabel_now([PRIMARY.ip, VOLUME.ip], PRIMARY.ip)
+    # A master that sees no node at all is not a one-node pool either.
+    assert not sn.relabel_now([], PRIMARY.ip)
+
+
+def test_relabel_script_relabels_every_volume_under_the_lock():
+    """No -collectionPattern: empty matches every collection, the default one included."""
+    lines = sn.RELABEL_SCRIPT.splitlines()
+    assert lines == ["lock", "volume.configure.replication -replication=000", "unlock"]
+
+
+def test_going_to_one_copy_with_nodes_still_registered_keeps_the_labels(
+    tmp_path, monkeypatch, capsys
+):
+    """Relabelling now would let a write land, uncopied, on a PC that is leaving."""
+    home = _home(tmp_path, PRIMARY)
+    monkeypatch.setattr(
+        sn, "_get_json", lambda url, timeout=10: _topology(f"{PRIMARY.ip}:8080", f"{VOLUME.ip}:8080")
+    )
+    restarts: list[str] = []
+    monkeypatch.setattr(sn, "_restart_supervisor", lambda h: restarts.append(sn._read_node(h).replication))
+    monkeypatch.setattr(sn, "_wait_for_filer", lambda node, timeout_s=180: None)
+    calls = _Calls()
+    monkeypatch.setattr(sn.subprocess, "run", calls)
+    sn.configure_buckets([f"data-lake={PRIMARY.ip}"], home, "000")
+    assert sn._read_node(home).replication == "000"
+    assert restarts == ["000"]
+    pinned = sn.bucket_script(
+        {"data-lake": "000", "raw-dumps": "000"}, {"data-lake": PRIMARY.ip}
+    )
+    assert calls.inputs == [pinned]
+    err = capsys.readouterr().err
+    assert VOLUME.ip in err and "relabel" in err
+
+
+def test_one_copy_warning_names_the_backup_node(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sn.subprocess, "run", _Calls())
+    monkeypatch.setattr(sn, "_get_json", lambda url, timeout=10: _topology(f"{PROMOTED.ip}:8080"))
+    sn.configure_buckets([], _home(tmp_path, PROMOTED))
+    assert "--role backup" in capsys.readouterr().err
+
+
+# --- backup node ------------------------------------------------------------------
+
+BACKUP = sn.Node(role="backup", ip="100.100.229.119", primary="100.76.121.58")
+
+
+def test_backup_node_must_name_a_different_primary():
+    with pytest.raises(ValueError, match="--primary"):
+        sn.Node(role="backup", ip="100.1.1.1", primary="100.1.1.1")
+
+
+def test_backup_follows_the_primarys_filer_for_the_archive_bucket_only():
+    args = sn.backup_args(BACKUP, seeded=True)
+    assert "filer.backup" in args
+    assert _flag(args, "filer") == f"{BACKUP.primary}:{sn.FILER_PORT}"
+    assert _flag(args, "filerPath") == "/buckets/data-lake"
+    assert _flag(args, "filerExcludePaths") == "/buckets/data-lake/.uploads"
+
+
+def test_backup_never_copies_deletions():
+    """A backup that dropped what the bucket dropped would lose it twice."""
+    for seeded in (True, False):
+        assert not any(a.startswith("-doDeleteFiles") for a in sn.backup_args(BACKUP, seeded))
+
+
+def test_backup_logging_precedes_the_command():
+    args = sn.backup_args(BACKUP, seeded=False)
+    assert args.index("-logtostderr=true") < args.index("filer.backup")
+
+
+def test_only_an_unseeded_backup_walks_the_whole_tree():
+    """-initialSnapshot re-walks on every start it is given."""
+    assert "-initialSnapshot" in sn.backup_args(BACKUP, seeded=False)
+    assert "-initialSnapshot" not in sn.backup_args(BACKUP, seeded=True)
+
+
+def test_backup_listens_on_nothing():
+    args = sn.weed_args(BACKUP, HOME)
+    assert not any(a.startswith(("-ip.bind", "-port", "-mserver")) for a in args)
+
+
+def test_seeded_marker_counts_only_for_the_primary_it_names(tmp_path):
+    assert not sn.seeded_for(tmp_path, BACKUP)
+    (tmp_path / sn.SEEDED_FILE).write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    assert sn.seeded_for(tmp_path, BACKUP)
+    # A new primary's filer holds no checkpoint for this backup: seed again.
+    moved = sn.Node(role="backup", ip=BACKUP.ip, primary="100.9.9.9")
+    assert not sn.seeded_for(tmp_path, moved)
+
+
+@pytest.mark.parametrize("text", ["", "not json", "[1, 2]"])
+def test_an_unreadable_seeded_marker_means_seed_again(tmp_path, text):
+    (tmp_path / sn.SEEDED_FILE).write_text(text, encoding="utf-8")
+    assert not sn.seeded_for(tmp_path, BACKUP)
+
+
+def test_weed_args_of_a_backup_follow_its_seeded_marker(tmp_path):
+    assert "-initialSnapshot" in sn.weed_args(BACKUP, tmp_path)
+    (tmp_path / sn.SEEDED_FILE).write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    assert "-initialSnapshot" not in sn.weed_args(BACKUP, tmp_path)
+
+
+def test_seed_is_finished_only_by_weeds_done_line():
+    """weed also prints progress lines while seeding; only the done line ends it."""
+    done = "I1222 filer_backup.go:196 initialSnapshot done; subscribing from 2026-12-22"
+    progress = "I1222 initialSnapshot: 10 entries / 4096 bytes seeded (3.0/sec)"
+    walking = "I1222 initialSnapshot: walking /buckets/data-lake on 100.76.121.58:18888"
+    assert sn.seed_finished(f"{walking}\n{done}\n")
+    assert not sn.seed_finished(f"{walking}\n{progress}\n")
+
+
+def test_replication_toml_sends_the_filer_to_a_plain_local_mirror():
+    text = sn.replication_toml(Path("C:/Users/a/AppData/Local/seaweedfs/backup"))
+    assert "[source.filer]\nenabled = true" in text
+    assert "[sink.local]\nenabled = true" in text
+    # weed reads TOML, where a backslash starts an escape.
+    assert 'directory = "C:/Users/a/AppData/Local/seaweedfs/backup"' in text
+    assert "is_incremental = false" in text
+
+
+class _Running:
+    def poll(self):
+        return None
+
+
+class _StopRun(Exception):
+    pass
+
+
+def test_run_starts_a_backup_in_its_home_with_its_config_and_log(tmp_path, monkeypatch):
+    home = _home(tmp_path, BACKUP)
+    started: list[dict] = []
+
+    def popen(args, **kwargs):
+        started.append({"args": args, **kwargs})
+        return _Running()
+
+    def sleep(seconds):
+        raise _StopRun
+
+    monkeypatch.setattr(sn.subprocess, "Popen", popen)
+    monkeypatch.setattr(sn.time, "sleep", sleep)
+    with pytest.raises(_StopRun):
+        sn.run(home)
+    [call] = started
+    assert call["args"] == [str(sn._weed(home)), *sn.backup_args(BACKUP, seeded=False)]
+    # weed finds replication.toml in its working directory.
+    assert call["cwd"] == home
+    assert call["stderr"] == sn.subprocess.STDOUT
+    toml = (home / "replication.toml").read_text(encoding="utf-8")
+    assert toml == sn.replication_toml(home / "backup")
+    assert (home / "backup").is_dir()
+
+
+def test_run_records_the_seed_once_weed_says_the_walk_is_done(tmp_path, monkeypatch):
+    home = _home(tmp_path, BACKUP)
+    log = home / "logs" / sn.BACKUP_LOG
+    sleeps: list[int] = []
+
+    def popen(args, **kwargs):
+        return _Running()
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            # The first poll: still walking, so nothing is recorded yet.
+            log.write_text("initialSnapshot: walking /buckets/data-lake\n", encoding="utf-8")
+        elif len(sleeps) == 2:
+            assert not (home / sn.SEEDED_FILE).exists()
+            log.write_text("initialSnapshot done; subscribing from now\n", encoding="utf-8")
+        else:
+            raise _StopRun
+
+    monkeypatch.setattr(sn.subprocess, "Popen", popen)
+    monkeypatch.setattr(sn.time, "sleep", sleep)
+    with pytest.raises(_StopRun):
+        sn.run(home)
+    assert sn.seeded_for(home, BACKUP)
+    # The next start resumes from the checkpoint instead of walking again.
+    assert "-initialSnapshot" not in sn.weed_args(BACKUP, home)
+
+
+def test_install_of_a_backup_node_mints_no_keys_and_asks_for_no_firewall_rule(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(sn, "_tailscale_ip", lambda: BACKUP.ip)
+    monkeypatch.setattr(sn, "_download", lambda home: home / "weed.exe")
+    monkeypatch.setattr(sn, "_firewall_admits", lambda weed: False)
+    monkeypatch.setattr(sn.subprocess, "run", _Calls())
+    assert sn.install("backup", BACKUP.primary, tmp_path) == BACKUP
+    assert not (tmp_path / "s3.json").exists()
+    assert (tmp_path / "backup").is_dir()
+    assert not (tmp_path / "data").exists()
+    out = capsys.readouterr().out
+    assert "firewall" not in out
+    assert "/buckets/data-lake" in out
+
+
+def test_main_accepts_the_backup_role(monkeypatch, tmp_path):
+    installed: list[tuple] = []
+    monkeypatch.setattr(sn, "HOME", tmp_path)
+    monkeypatch.setattr(sn, "install", lambda role, primary, home: installed.append((role, primary)))
+    assert sn.main(["install", "--role", "backup", "--primary", BACKUP.primary]) == 0
+    assert installed == [("backup", BACKUP.primary)]
+
+
+def test_promote_refuses_a_backup_node(tmp_path):
+    with pytest.raises(RuntimeError, match="backup node"):
+        sn.promote(_home(tmp_path, BACKUP), None)
+
+
+def test_status_on_a_backup_node_says_whether_it_is_seeded(tmp_path, monkeypatch, capsys):
+    home = _home(tmp_path, BACKUP)
+    asked: list[str] = []
+    monkeypatch.setattr(
+        sn, "_get_json", lambda url, timeout=10: asked.append(url) or _topology(f"{PRIMARY.ip}:8080")
+    )
+    sn.status(None, home)
+    assert asked == [f"http://{BACKUP.primary}:{sn.MASTER_PORT}/dir/status"]
+    assert "seeding" in capsys.readouterr().out
+    (home / sn.SEEDED_FILE).write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    sn.status(None, home)
+    assert "resuming" in capsys.readouterr().out
+
+
+def test_status_without_a_node_needs_the_primary_named(tmp_path):
+    with pytest.raises(RuntimeError, match="--primary"):
+        sn.status(None, tmp_path)

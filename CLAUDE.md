@@ -117,45 +117,44 @@ is still a valid backend.
 
 | Node | Tailscale IP | Runs |
 | --- | --- | --- |
-| DESKTOP-B9FC8VP | 100.76.121.58 | primary: master, filer, S3 gateway (`:8333`), volume |
-| ALEX-PC | 100.68.215.90 | volume |
-| DESKTOP-ML5F3PJ | 100.100.229.119 | volume; off at night |
+| DESKTOP-B9FC8VP | 100.76.121.58 | primary: master, filer, S3 gateway (`:8333`), volume — the one copy |
+| DESKTOP-ML5F3PJ | 100.100.229.119 | backup: `filer.backup` of the archive bucket; off at night |
 
 B9FC8VP is the primary since 2026-12-14 because it is the PC that stays on: it signs in
 by itself at boot, and the pool's supervisor is a logon task, so a PC nobody signs in to
 runs no node (B9FC8VP ran none from a reboot on 2026-12-12 until auto-logon was set).
-ML5F3PJ, the desk PC, is switched off at night to save energy, so it holds copies but
-serves nothing anyone needs overnight. It stays a node rather than leaving because a
-node's volume slots are its free disk over the 8 GB volume size, whatever the volumes
-hold, and ALEX-PC's 17 could not take ML5F3PJ's 30.
+It is also the only desktop that stays on, so since 2026-12-22 the pool keeps **one copy
+(`000`) on it**, and ML5F3PJ, the desk PC switched off at night, is a **backup node**
+rather than a volume node: it copies the archive bucket into a plain folder and catches
+up from its checkpoint whenever it is on (`storage-node.py`'s docstring has the layout).
+The laptop ALEX-PC, a volume node until then, left the pool to travel.
 
 Consumers read the archive over S3 — `ibkr_trader`'s scheduler container reads
 social-scraper's export from the bucket — so a broken download is a real failure mode:
 `S3ObjectStore.get_bytes` re-fetches an object whose body dies mid-read.
 
-Two buckets with different placements: `data-lake` (the archive) keeps **two copies on
-different PCs** (`001`); `raw-dumps` (downloaded source dumps, re-fetchable) keeps one,
-on B9FC8VP: its volumes are there, and `pins.json` on the primary pins the bucket's new
-volumes to that node. So while B9FC8VP is off, `raw-dumps` neither reads nor writes. A pin only takes effect once the bucket has no writable volume on any other
-node: the master hands out an existing volume before it grows one on the pinned node, so
-pinning a bucket that already has volumes elsewhere fails writes as `no writable volumes`
-until the empty ones are deleted.
+Both buckets are pinned to B9FC8VP in `pins.json` on the primary: `data-lake` (the
+archive) and `raw-dumps` (downloaded source dumps, re-fetchable, which the backup node
+does not copy). So while B9FC8VP is off, the pool neither reads nor writes. A pin only
+takes effect once the bucket has no writable volume on any other node: the master hands
+out an existing volume before it grows one on the pinned node, so pinning a bucket that
+already has volumes elsewhere fails writes as `no writable volumes` until the empty ones
+are deleted. `BUCKETS` in the script still asks two copies of the archive; the primary's
+`replication = "000"` in `node.json` is what caps it to one.
 
 What that costs, worth re-reading before assuming the pool is a backup:
 
-- **With two storage PCs, an archive write needs both up.** `001` cannot be placed with
-  one node away, so writes to `data-lake` fail — loudly, as an S3 `InternalError` —
-  while either is off. Reads keep working. The third node is why ML5F3PJ can sleep: the
-  master writes to volumes whose copies are on B9FC8VP and ALEX-PC, growing one there if
-  it must, and every `data-lake` bucket volume ML5F3PJ holds has its other copy on
-  B9FC8VP.
-- **The filer index lives on the primary only.** The volumes hold the bytes on both PCs,
-  but the key → chunk mapping is the primary's. Every node's supervisor saves a copy daily
-  to its own `%LOCALAPPDATA%/seaweedfs/meta` (a volume node pulls it over the tailnet), so
-  losing the primary's drive costs at most a day of keys: a new primary restores the
-  newest copy with `fs.meta.load`.
-- **No PC is the pool for good.** `storage-node.py promote` on the volume node makes it the
-  primary over the volumes and index copy it holds, and `point-consumers` repoints each
+- **What arrived since the backup node last ran is held once.** Writes never wait for
+  ML5F3PJ, so a night of collector output sits only on B9FC8VP's drive until the desk PC
+  is next on. Losing that drive loses that window; everything older is in ML5F3PJ's
+  `%LOCALAPPDATA%/seaweedfs/backup`, named by its keys. Deletions are not copied, so the
+  backup also keeps what the bucket dropped.
+- **The filer index lives on the primary only.** Every node's supervisor, the backup
+  node's included, saves a copy daily to its own `%LOCALAPPDATA%/seaweedfs/meta`, pulled
+  over the tailnet. A backup node needs it less: its folder already names every key.
+- **No PC is the pool for good.** `storage-node.py promote` on a volume node makes it the
+  primary over the volumes and index copy it holds (a backup node holds no volumes, so
+  it refuses: build a new primary and copy the backup folder in), and `point-consumers` repoints each
   sibling checkout's `.env` — consumers name the endpoint by IP, and a MagicDNS name
   belongs to one machine, so there is no alias to move instead. A one-node pool keeps one
   copy (`000`) until a second PC joins. The runbook, planned retirement and sudden loss,
