@@ -22,6 +22,29 @@ With only two storage PCs, a `001` write needs both up: while one is off the arc
 reads but does not accept new files. That was the accepted trade for not running a third
 coordinator.
 
+A **backup** node (`install --role backup --primary IP`) is the way out when only one PC
+stays on: the pool keeps one copy (`000`) on the primary, and the backup node runs
+`weed filer.backup`, which follows the primary's filer and copies the archive bucket into
+`backup/` under its home as plain files named by their keys. It keeps its checkpoint on
+the primary's filer, so a PC that is off at night catches up when it is on again: what
+the primary took in since the backup last ran is the only part held once. It stores
+nothing in the pool, opens no port, and copies no deletions. Its first start walks the
+whole bucket (`-initialSnapshot`), and once weed says that walk is done the supervisor
+records it in `backup-seeded.json`, naming the primary whose checkpoint it resumes from.
+
+From two copies to a backup node, every volume first having a copy on the primary:
+
+    primary:      configure-buckets --replication 000 --pin data-lake=PRIMARY
+    volume PCs:   stop, then delete the task and %LOCALAPPDATA%\\seaweedfs
+                  (the one that will back up: install --role backup --primary PRIMARY)
+    primary:      configure-buckets      relabels every volume 000 once it is the only
+                                         storage node; until then the old 001 volumes are
+                                         read-only and new writes grow 000 volumes there
+
+After losing the primary with only a backup node left, a new primary is `install --role
+primary` on any PC, and the archive goes back in from `backup/`, whose tree is the
+bucket's keys.
+
 A bucket can be pinned to one node (`configure-buckets --pin raw-dumps=IP`), so the dumps
 that fill a small drive land on a big one. The pin is kept in `pins.json` beside
 `node.json`, so a later `configure-buckets` re-applies it rather than dropping it. Pin a
@@ -81,7 +104,8 @@ Restart whatever read the old `.env` at start (the scheduler containers) after a
 
 Subcommands:
 
-    install --role primary|volume [--primary IP]   download weed, write config, start
+    install --role primary|volume|backup           download weed, write config, start
+            [--primary IP]
     firewall                                        print the one admin-only step
     status [--primary IP]                           every node, its volumes and free slots
     configure-buckets [--pin BUCKET=IP]             primary only: create buckets, placement
@@ -169,11 +193,24 @@ DEFAULT_REPLICATION = "001"
 # What the pool can give: `001` needs two storage nodes, `000` is all one node can hold.
 REPLICATIONS = ("000", "001")
 BUCKETS = {"data-lake": "001", "raw-dumps": "000"}
+# A backup node stores nothing in the pool: it follows the primary's filer and copies the
+# archive bucket to its own disk, catching up whenever it is on (`backup_args`).
+ROLES = ("primary", "volume", "backup")
 RESTART_DELAY_S = 10
 META_BACKUP_EVERY_S = 24 * 3600
 META_KEEP = 7
 # How often a primary looks for a peer that was promoted over it while it was away.
 SUPERSEDE_CHECK_EVERY_S = 300
+# A backup node copies this filer path -- the archive bucket -- into a plain folder.
+BACKUP_PATH = "/buckets/data-lake"
+# Multipart uploads in flight: the finished object arrives on its own.
+BACKUP_EXCLUDE = f"{BACKUP_PATH}/.uploads"
+# weed's line once `-initialSnapshot` has walked the whole tree and saved its checkpoint.
+SEED_DONE = "initialSnapshot done"
+# Which primary's filer holds the checkpoint this backup resumes from. A new primary's
+# filer holds none, so the copy is seeded again.
+SEEDED_FILE = "backup-seeded.json"
+BACKUP_LOG = "filer-backup.log"
 # The supervisor's copy of this script, in the node's home: what the task runs.
 SCRIPT_NAME = "storage-node.py"
 
@@ -190,7 +227,7 @@ _ENV_LINE = re.compile(
 class Node:
     """What this PC is in the pool, persisted to `node.json` for the supervisor."""
 
-    role: str  # "primary" | "volume"
+    role: str  # "primary" | "volume" | "backup"
     ip: str  # this PC's Tailscale address
     primary: str  # the primary's Tailscale address (== ip on the primary)
     # The copies the pool can give; read on the primary only. A node.json written before
@@ -198,10 +235,10 @@ class Node:
     replication: str = DEFAULT_REPLICATION
 
     def __post_init__(self) -> None:
-        if self.role not in ("primary", "volume"):
-            raise ValueError(f"role must be primary or volume, not {self.role!r}")
-        if self.role == "volume" and self.primary == self.ip:
-            raise ValueError("a volume node needs --primary set to the primary's address")
+        if self.role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}, not {self.role!r}")
+        if self.role != "primary" and self.primary == self.ip:
+            raise ValueError(f"a {self.role} node needs --primary set to the primary's address")
         if self.replication not in REPLICATIONS:
             raise ValueError(f"replication must be one of {REPLICATIONS}")
 
@@ -231,8 +268,75 @@ def _disk_total(path: Path) -> int:
     return 0
 
 
+def replication_toml(directory: Path) -> str:
+    """`replication.toml` for `filer.backup`: the primary's filer into a plain folder.
+
+    weed reads it from its working directory, so the supervisor starts a backup there.
+    Not incremental: the folder mirrors the bucket's keys, so it can be read as a `local`
+    archive or copied into a new pool as it stands.
+    """
+    return (
+        "[source.filer]\n"
+        "enabled = true\n"
+        "\n"
+        "[sink.local]\n"
+        "enabled = true\n"
+        f'directory = "{directory.as_posix()}"\n'
+        "is_incremental = false\n"
+    )
+
+
+def backup_args(node: Node, seeded: bool) -> list[str]:
+    """`weed filer.backup` following the primary's archive bucket, without the executable.
+
+    weed keeps the checkpoint on the source filer and resumes from it on every start, so
+    a PC that is off at night catches up when it is on again. A fresh start would only
+    replay the filer's metadata log, which need not reach back to the archive's first
+    key (a `promote` loads the index whole), so the first start walks the live tree
+    instead (`-initialSnapshot`); it re-walks on every start it is given, so once
+    `SEED_DONE` is seen it is left off.
+
+    Deletions are not copied (`-doDeleteFiles` off): the backup keeps what the bucket
+    drops, which is the point of it. Logging goes to stderr, which the supervisor writes
+    to `BACKUP_LOG` and reads for `SEED_DONE`.
+    """
+    args = [
+        "-logtostderr=true",
+        "filer.backup",
+        f"-filer={node.primary}:{FILER_PORT}",
+        f"-filerPath={BACKUP_PATH}",
+        f"-filerExcludePaths={BACKUP_EXCLUDE}",
+    ]
+    if not seeded:
+        args.append("-initialSnapshot")
+    return args
+
+
+def seeded_for(home: Path, node: Node) -> bool:
+    """Whether this backup was seeded from `node.primary`'s filer, whose checkpoint it
+    resumes from. Seeded from another primary means seeding again."""
+    marker = home / SEEDED_FILE
+    if not marker.is_file():
+        return False
+    try:
+        recorded = json.loads(marker.read_text(encoding="utf-8")).get("primary")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return recorded == node.primary
+
+
+def seed_finished(log_text: str) -> bool:
+    """Whether a backup's log says its initial walk finished and its checkpoint is saved."""
+    return SEED_DONE in log_text
+
+
+RELABEL_SCRIPT = "lock\nvolume.configure.replication -replication=000\nunlock\n"
+
+
 def weed_args(node: Node, home: Path) -> list[str]:
     """The `weed` command line for this node, without the executable."""
+    if node.role == "backup":
+        return backup_args(node, seeded_for(home, node))
     data = str(home / "data")
     slots = volume_slots(_disk_total(home))
     # Logging options are weed's own and precede the command; the 1.8 GB default rotation
@@ -654,7 +758,7 @@ def install(role: str, primary: str | None, home: Path = HOME) -> Node:
         replication = prior.replication
     node = Node(role=role, ip=ip, primary=primary or ip, replication=replication)
     weed = _download(home)
-    (home / "data").mkdir(parents=True, exist_ok=True)
+    (home / ("backup" if role == "backup" else "data")).mkdir(parents=True, exist_ok=True)
     (home / "logs").mkdir(parents=True, exist_ok=True)
     _write_node(home, node)
     if role == "primary" and not (home / "s3.json").exists():
@@ -667,6 +771,10 @@ def install(role: str, primary: str | None, home: Path = HOME) -> Node:
     stop(home)
     subprocess.run(["schtasks", "/Run", "/TN", TASK_NAME], check=True, capture_output=True)
     print(f"{role} node on {ip}: weed {VERSION} at {weed}, logon task '{TASK_NAME}' started")
+    if role == "backup":
+        # It only dials out to the primary's filer, so it needs no firewall rule.
+        print(f"backing up {BACKUP_PATH} from {node.primary} into {home / 'backup'}")
+        return node
     if not _firewall_admits(weed):
         print(f"one admin step remains on this PC -- run: python {Path(__file__)} firewall")
     return node
@@ -879,9 +987,14 @@ def run(home: Path = HOME) -> None:
     while True:
         node = _check_superseded(home, _read_node(home), record=False)
         args = [str(_weed(home)), *weed_args(node, home)]
-        proc = subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if node.role == "backup":
+            proc = _start_backup(home, args)
+        else:
+            proc = subprocess.Popen(args, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         while proc.poll() is None:
             time.sleep(5)
+            if node.role == "backup":
+                _note_seed(home, node)
             now = time.monotonic()
             if now >= next_backup:
                 next_backup = now + META_BACKUP_EVERY_S
@@ -896,6 +1009,36 @@ def run(home: Path = HOME) -> None:
                     proc.terminate()
                     proc.wait()
         time.sleep(RESTART_DELAY_S)
+
+
+def _start_backup(home: Path, args: list[str]) -> subprocess.Popen:
+    """Start `filer.backup` in `home`, where its `replication.toml` is, logging to
+    `BACKUP_LOG`; the log is started afresh, so `_note_seed` reads this run's lines."""
+    (home / "backup").mkdir(parents=True, exist_ok=True)
+    (home / "logs").mkdir(parents=True, exist_ok=True)
+    (home / "replication.toml").write_text(replication_toml(home / "backup"), encoding="utf-8")
+    with (home / "logs" / BACKUP_LOG).open("wb") as log:
+        # The child holds its own handle to the file once started.
+        return subprocess.Popen(
+            args,
+            cwd=home,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+
+def _note_seed(home: Path, node: Node) -> None:
+    """Record that the backup is seeded from `node.primary` once this run's log says so,
+    so the next start resumes from the checkpoint instead of walking the tree again."""
+    if seeded_for(home, node):
+        return
+    try:
+        text = (home / "logs" / BACKUP_LOG).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    if seed_finished(text):
+        _write_json(home / SEEDED_FILE, {"primary": node.primary})
 
 
 def stop(home: Path = HOME) -> None:
@@ -928,11 +1071,22 @@ def _end_orphans() -> None:
     subprocess.run(["taskkill", "/F", "/IM", "weed.exe"], capture_output=True)
 
 
+def backup_status(home: Path, node: Node) -> str:
+    """One line on what this backup node holds and whether its first walk finished."""
+    state = "resuming from its checkpoint" if seeded_for(home, node) else "seeding (first walk)"
+    return f"backup of {BACKUP_PATH} from {node.primary} into {home / 'backup'}: {state}"
+
+
 def status(primary: str | None, home: Path = HOME) -> None:
-    host = primary or _read_node(home).primary
+    node = _read_node(home) if (home / "node.json").exists() else None
+    host = primary or (node.primary if node else None)
+    if host is None:
+        raise RuntimeError("no node.json here: pass --primary")
     payload = _get_json(f"http://{host}:{MASTER_PORT}/dir/status")
     for line in summarize_topology(payload):
         print(line)
+    if node is not None and node.role == "backup":
+        print(backup_status(home, node))
 
 
 def configure_buckets(pin: list[str], home: Path = HOME, replication: str | None = None) -> None:
@@ -959,11 +1113,39 @@ def configure_buckets(pin: list[str], home: Path = HOME, replication: str | None
         _restart_supervisor(home)
         _wait_for_filer(node)
     if node.replication == "000":
-        _warn("one copy of everything (000): losing this PC's drive loses the archive")
+        _warn(
+            "one copy of everything in the pool (000): losing this PC's drive loses what "
+            "no backup node (`install --role backup`) has copied yet"
+        )
     _shell(node, home, bucket_script(bucket_replication(BUCKETS, node.replication), pins))
+    if node.replication == "000":
+        _relabel_single_copy(node, home)
     if reprotect:
         # Copying every single-copy volume to the other node takes as long as the bytes do.
         _shell(node, home, reprotect_script(BUCKETS), timeout=12 * 3600)
+
+
+def relabel_now(hosts: list[str], primary: str) -> bool:
+    """Whether every volume may be relabelled to one copy: only once the primary is the
+    one storage node. A volume labelled `000` writes to whichever replica it is handed,
+    with no copy made, so relabelling while another node still holds replicas could put
+    new writes on a PC about to leave the pool."""
+    return set(hosts) == {primary}
+
+
+def _relabel_single_copy(node: Node, home: Path) -> None:
+    """Relabel every volume `000` on a one-node pool, so the `001` volumes written before
+    the others left take writes again; until then they are read-only for want of their
+    second replica, and the master grows `000` volumes for new writes."""
+    hosts = topology_hosts(_get_json(f"http://{node.ip}:{MASTER_PORT}/dir/status"))
+    if relabel_now(hosts, node.ip):
+        _shell(node, home, RELABEL_SCRIPT, timeout=600)
+        return
+    others = ", ".join(sorted(set(hosts) - {node.ip})) or "none"
+    _warn(
+        f"other storage nodes still registered ({others}): volumes keep their labels. "
+        "Once only this node is left, run configure-buckets again to relabel them 000"
+    )
 
 
 def _ensure_identity(home: Path, root: Path | None) -> None:
@@ -1052,6 +1234,11 @@ def promote(home: Path = HOME, root: Path | None = None) -> Node:
     every write since.
     """
     node = _read_node(home)
+    if node.role == "backup":
+        raise RuntimeError(
+            "a backup node holds no volumes to serve: promote a volume node, or after a "
+            f"loss build a new primary and copy {home / 'backup'} into it"
+        )
     pending_file = home / "promote-pending.json"
     if node.role == "primary":
         if not pending_file.exists():
@@ -1152,8 +1339,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_install = sub.add_parser("install")
-    p_install.add_argument("--role", choices=["primary", "volume"], required=True)
-    p_install.add_argument("--primary", help="the primary's Tailscale IP (volume nodes)")
+    p_install.add_argument("--role", choices=list(ROLES), required=True)
+    p_install.add_argument("--primary", help="the primary's Tailscale IP (volume, backup)")
     sub.add_parser("firewall")
     p_status = sub.add_parser("status")
     p_status.add_argument("--primary")
