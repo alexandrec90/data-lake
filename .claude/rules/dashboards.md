@@ -12,6 +12,9 @@ paths:
 
 Vendored from devkit, like `engineering.md`: change it there.
 
+**Building one? Use the `create-dashboard` skill.** devkit already serves, starts, stops
+and redeploys every project's dashboard, so a new one is never built from scratch.
+
 **A dashboard request hands over what a worker already computed. It never computes.**
 The worker is a scheduled job, a collector, or a background thread of the server that
 writes its result where the request reads it. A request that aggregates, scans files,

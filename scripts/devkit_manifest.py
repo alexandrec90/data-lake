@@ -88,6 +88,8 @@ MANIFEST: tuple[str, ...] = (
     "scripts/hooks/script_index.py",
     "scripts/hooks/tests/test_script_index.py",
     ".claude/rules/dashboards.md",
+    # How a project gets a dashboard: on this rigging, registered through the queue.
+    ".claude/skills/create-dashboard/SKILL.md",
     # Where each agent CLI cuts a `--worktree` checkout, and which repo one belongs to.
     # Ships ahead of its two importers, which import it plainly and fail closed without it.
     "scripts/hooks/worktree_tiers.py",
