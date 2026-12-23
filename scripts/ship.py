@@ -183,7 +183,8 @@ def lint_python(
     env: dict[str, str] | None = None,
     run: toolchain.Runner = subprocess.run,
 ) -> str:
-    """The interpreter to run the lint runner under: the tree's `.venv` when this one lacks ruff.
+    """The interpreter to run the lint runner under: the tree's `.venv` when this one lacks
+    ruff or is not the tree's own.
 
     `lint-all.py` is project-owned, so a project's copy can predate the template's own
     re-run under the venv -- and that copy, handed an interpreter without ruff or mypy,
