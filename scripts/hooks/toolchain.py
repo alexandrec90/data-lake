@@ -27,10 +27,12 @@ position to spend the time.
 
 **`rerun_in_venv` is the one caller that does**, because its caller is the one about
 to fail without it: a test or lint runner started by an interpreter that lacks pytest
-or ruff. A `claude --worktree` tree arrives with no `.venv`, and nothing can provision
-it at creation -- Claude Code runs its git with hooks off, and no agent hook is wired --
-so every session in one used to hit `No module named pytest`, provision by hand, and
-file the same friction. A tree that *has* a `.venv` is re-synced on the same path once
+or ruff, or that has them and is not the tree's own (`wants_tree_venv`): a machine Python
+with pytest runs the tests, and then lacks the packages they import. A `claude
+--worktree` tree arrives with no `.venv`, and nothing can provision it at creation --
+Claude Code runs its git with hooks off, and no agent hook is wired -- so every
+session in one used to hit `No module named pytest`, provision by hand, and file the
+same friction. A tree that *has* a `.venv` is re-synced on the same path once
 its lock is newer than the venv's last install (`resync_if_stale`), since a merge that
 adds a package is the same `No module named` one step later, and so is one missing the
 tool's own console script (`incomplete_venv`). A run that still cannot get the tool
@@ -651,10 +653,13 @@ def rerun_target(
 ) -> Path | None:
     """The tree's `.venv` interpreter to re-run a runner under, or None to carry on here.
 
-    None while this interpreter has `module` -- the runner already works, and this
-    changes nothing about it -- and inside a re-run. Otherwise the tree's `.venv`,
-    provisioned first when it is missing. CI never provisions: its environment is the
-    workflow's to build, and an install there would hide a broken setup step.
+    None inside a re-run, and while this interpreter has `module` and is the one to use
+    (`wants_tree_venv` says when it is not). Otherwise the tree's `.venv`, provisioned
+    first when it is missing. An interpreter that has `module` is left only for a venv
+    seen to have it too: one that cannot be given it would turn a run that works into a
+    failure. CI never provisions, and never leaves an interpreter that has `module`: its
+    environment is the workflow's to build, and an install there would hide a broken
+    setup step.
 
     Whichever way the run goes, a tree `.venv` it is about to use -- this interpreter, or
     the re-run's -- is re-synced first when its lock moved on since (`stale_dependency`):
@@ -667,17 +672,53 @@ def rerun_target(
     if environ.get(RERUN_ENV):
         return None
     moved = align_path_sources(root, environ)
+    ci = bool(environ.get("CI"))
     lacking = not has_module(module)
-    if (lacking or runs_tree_venv(root)) and not environ.get("CI"):
+    leaving = lacking or (not ci and wants_tree_venv(root, module))
+    if (leaving or runs_tree_venv(root)) and not ci:
         resync_if_stale(root, run, moved)
-    if not lacking:
+    if not leaving or not completed_venv(root, module, run, ci):
         return None
-    target = venv_python(root)
-    if not target.is_file() and (environ.get("CI") or not provision_python(root, run=run)):
-        return None
-    if incomplete_venv(root, module) and not environ.get("CI"):
+    return venv_python(root) if lacking or has_console_script(root, module) else None
+
+
+def completed_venv(root: Path, module: str, run: Runner, ci: bool) -> bool:
+    """Whether `root` has a `.venv`, once a missing one is built and one without `module`
+    is given it. In CI neither is: what is there is what there is."""
+    if ci:
+        return venv_python(root).is_file()
+    if not venv_python(root).is_file() and not provision_python(root, run=run):
+        return False
+    if incomplete_venv(root, module):
         provision_python(root, run=run, lacking=module)
-    return target
+    return True
+
+
+def in_container(marker: Path = Path("/.dockerenv")) -> bool:
+    """Whether this process runs in a Docker container, whose image holds the packages."""
+    return marker.exists()
+
+
+def wants_tree_venv(root: Path, module: str) -> bool:
+    """Whether a run under this interpreter, which has `module`, belongs in `root`'s `.venv`.
+
+    A machine Python someone once installed pytest into satisfied "has the tool", so four
+    sessions' tests ran on it beside a complete `.venv` and failed on `duckdb` and
+    `psycopg`, which only the `.venv` had. So: the tree has a `.venv` and this is not it,
+    or the tree is a linked worktree (`.git` is a file), which a session was given bare
+    and which is to be provisioned. A plain checkout with no `.venv` keeps the
+    interpreter its owner chose. A tool with no console script is not judged, since
+    nothing on disk says the `.venv` has it.
+    """
+    if module not in CONSOLE_SCRIPTS or runs_tree_venv(root) or in_container():
+        return False
+    return venv_python(root).is_file() or (root / ".git").is_file()
+
+
+def has_console_script(root: Path, module: str) -> bool:
+    """Whether `root`'s `.venv` holds `module`'s console script, in either OS's spelling."""
+    scripts = venv_python(root).parent
+    return any((scripts / name).is_file() for name in (module, f"{module}.exe"))
 
 
 def incomplete_venv(root: Path, module: str) -> bool:
@@ -693,10 +734,9 @@ def incomplete_venv(root: Path, module: str) -> bool:
     try:
         if venv.is_symlink() or getattr(venv, "is_junction", lambda: False)():
             return False
-        scripts = venv_python(root).parent
         if not venv_python(root).is_file() or module not in CONSOLE_SCRIPTS:
             return False
-        return not any((scripts / name).is_file() for name in (module, f"{module}.exe"))
+        return not has_console_script(root, module)
     except OSError:
         return False
 
@@ -747,7 +787,8 @@ def rerun_in_venv(
     env: Mapping[str, str] | None = None,
     run: Runner = subprocess.run,
 ) -> int | None:
-    """Run `script` again under the tree's `.venv` when this interpreter lacks `module`.
+    """Run `script` again under the tree's `.venv` when this interpreter lacks `module`,
+    or has it and is not the tree's own.
 
     The exit code of that run, or None when the caller should carry on itself -- see
     `rerun_target`. The re-run's streams are the caller's own, so its status line and
@@ -761,9 +802,8 @@ def rerun_in_venv(
         if not environ.get("CI") and not has_module(module):
             return report_unprovisioned(root, module, script)
         return None
-    print(
-        f"toolchain: this interpreter has no {module}; re-running under {target}", file=sys.stderr
-    )
+    why = "is not the tree's .venv" if has_module(module) else f"has no {module}"
+    print(f"toolchain: this interpreter {why}; re-running under {target}", file=sys.stderr)
     environ[RERUN_ENV] = "1"
     done = run([str(target), str(script), *argv], cwd=root, env=environ, check=False)
     return done.returncode

@@ -662,6 +662,136 @@ def test_a_venv_built_by_a_bare_uv_run_gets_its_dev_tools_installed(tmp_path, mo
     assert ".venv has no pytest; installing into it" in capsys.readouterr().err
 
 
+# --- a machine interpreter that happens to have the tool -------------------------------
+
+
+PYTEST_SCRIPT = "pytest.exe" if os.name == "nt" else "pytest"
+
+
+def _linked(root: Path) -> None:
+    """Make `root` look like a linked worktree: `.git` is a pointer file."""
+    (root / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+
+
+def _this_python_has_the_tool(monkeypatch, container: bool = False) -> None:
+    monkeypatch.setattr(tc, "has_module", lambda module: True)
+    monkeypatch.setattr(tc, "in_container", lambda: container)
+
+
+def test_a_machine_python_that_has_pytest_still_hands_over_to_the_trees_venv(
+    tmp_path, monkeypatch, capsys
+):
+    """b135add2, df9228d0, f85eda0a, 387eb040: the machine's Python had pytest and ruff, so
+    the runners stayed on it beside a complete `.venv`, and the project's own packages
+    were what went missing."""
+    root = _checkout(tmp_path, LOCKED)
+    _scripts(root, PYTEST_SCRIPT)
+    _this_python_has_the_tool(monkeypatch)
+    run = FakeRun(root)
+    assert tc.rerun_in_venv(root, "pytest", root / "x.py", ["-q"], env={}, run=run) == 7
+    [(cmd, _)] = run.calls
+    assert cmd == [str(tc.venv_python(root)), str(root / "x.py"), "-q"]
+    err = capsys.readouterr().err
+    assert "this interpreter is not the tree's .venv; re-running under" in err
+    assert "has no pytest" not in err
+
+
+@pytest.mark.parametrize("env", [{"CI": "true"}, {tc.RERUN_ENV: "1"}], ids=["ci", "a-rerun"])
+def test_ci_and_a_rerun_stay_on_an_interpreter_that_has_the_tool(tmp_path, monkeypatch, env):
+    root = _checkout(tmp_path, LOCKED)
+    _linked(root)
+    _scripts(root, PYTEST_SCRIPT)
+    _this_python_has_the_tool(monkeypatch)
+    run = FakeRun(root)
+    assert tc.rerun_target(root, "pytest", env=env, run=run) is None
+    assert run.calls == []
+
+
+def test_the_trees_own_venv_is_not_handed_over_to_itself(tmp_path, monkeypatch):
+    root = _checkout(tmp_path, LOCKED)
+    _scripts(root, PYTEST_SCRIPT)
+    _this_python_has_the_tool(monkeypatch)
+    monkeypatch.setattr(tc, "runs_tree_venv", lambda r: r == root)
+    assert tc.rerun_target(root, "pytest", env={}, run=FakeRun(root)) is None
+
+
+def test_a_bare_session_tree_is_provisioned_though_the_machine_has_the_tool(tmp_path, monkeypatch):
+    """The same cause one step earlier: with no `.venv` yet, the machine's pytest would run
+    the tests against the machine's packages."""
+    root = _checkout(tmp_path, LOCKED)
+    _linked(root)
+    _this_python_has_the_tool(monkeypatch)
+
+    class Installs(FakeRun):
+        def __call__(self, cmd, **kwargs):
+            done = super().__call__(cmd, **kwargs)
+            _scripts(root, PYTEST_SCRIPT)
+            return done
+
+    run = Installs(root)
+    assert tc.rerun_target(root, "pytest", env={}, run=run) == tc.venv_python(root)
+    assert [cmd for cmd, _ in run.calls] == [["uv", "sync", "--all-extras", "--all-groups"]]
+
+
+@pytest.mark.parametrize(
+    ("linked", "container"), [(False, False), (True, True)], ids=["plain-checkout", "container"]
+)
+def test_only_a_session_tree_is_provisioned_past_a_working_interpreter(
+    tmp_path, monkeypatch, linked, container
+):
+    """A checkout whose owner installed nothing in it, and a container whose image holds the
+    packages, keep the interpreter that already works."""
+    root = _checkout(tmp_path, LOCKED)
+    if linked:
+        _linked(root)
+    _this_python_has_the_tool(monkeypatch, container)
+    run = FakeRun(root)
+    assert tc.rerun_target(root, "pytest", env={}, run=run) is None
+    assert run.calls == []
+
+
+def test_a_venv_that_cannot_be_given_the_tool_leaves_the_working_interpreter(tmp_path, monkeypatch):
+    """Handing over to a venv without pytest would turn a run that works into exit 3."""
+    root = _checkout(tmp_path, LOCKED)
+    _linked(root)
+    _scripts(root)
+    _this_python_has_the_tool(monkeypatch)
+    assert tc.rerun_target(root, "pytest", env={}, run=FakeRun(root, returncode=1)) is None
+
+
+def test_completed_venv_builds_nothing_in_ci(tmp_path):
+    root = _checkout(tmp_path, LOCKED)
+    run = FakeRun(root)
+    assert not tc.completed_venv(root, "pytest", run, ci=True)
+    assert run.calls == []
+    assert tc.completed_venv(root, "pytest", run, ci=False)
+    assert run.calls
+    assert tc.completed_venv(root, "pytest", run, ci=True)
+
+
+def test_has_console_script_reads_either_spelling(tmp_path):
+    root = _checkout(tmp_path, LOCKED)
+    assert not tc.has_console_script(root, "pytest")
+    _scripts(root, "pytest", "ruff.exe")
+    assert tc.has_console_script(root, "pytest") and tc.has_console_script(root, "ruff")
+    assert not tc.has_console_script(root, "mypy")
+
+
+def test_wants_tree_venv_judges_only_a_tool_with_a_console_script(tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "in_container", lambda: False)
+    root = _checkout(tmp_path, LOCKED)
+    _linked(root)
+    assert tc.wants_tree_venv(root, "pytest")
+    assert not tc.wants_tree_venv(root, "json")
+
+
+def test_in_container_reads_the_marker_docker_leaves(tmp_path):
+    marker = tmp_path / ".dockerenv"
+    assert not tc.in_container(marker)
+    marker.write_text("", encoding="utf-8")
+    assert tc.in_container(marker)
+
+
 def test_a_borrowed_venv_is_never_completed(tmp_path):
     checkout = _checkout(tmp_path / "checkout", LOCKED)
     _scripts(checkout)
