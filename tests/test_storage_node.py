@@ -1488,19 +1488,21 @@ def test_going_to_one_copy_with_nodes_still_registered_keeps_the_labels(
     """Relabelling now would let a write land, uncopied, on a PC that is leaving."""
     home = _home(tmp_path, PRIMARY)
     monkeypatch.setattr(
-        sn, "_get_json", lambda url, timeout=10: _topology(f"{PRIMARY.ip}:8080", f"{VOLUME.ip}:8080")
+        sn,
+        "_get_json",
+        lambda url, timeout=10: _topology(f"{PRIMARY.ip}:8080", f"{VOLUME.ip}:8080"),
     )
     restarts: list[str] = []
-    monkeypatch.setattr(sn, "_restart_supervisor", lambda h: restarts.append(sn._read_node(h).replication))
+    monkeypatch.setattr(
+        sn, "_restart_supervisor", lambda h: restarts.append(sn._read_node(h).replication)
+    )
     monkeypatch.setattr(sn, "_wait_for_filer", lambda node, timeout_s=180: None)
     calls = _Calls()
     monkeypatch.setattr(sn.subprocess, "run", calls)
     sn.configure_buckets([f"data-lake={PRIMARY.ip}"], home, "000")
     assert sn._read_node(home).replication == "000"
     assert restarts == ["000"]
-    pinned = sn.bucket_script(
-        {"data-lake": "000", "raw-dumps": "000"}, {"data-lake": PRIMARY.ip}
-    )
+    pinned = sn.bucket_script({"data-lake": "000", "raw-dumps": "000"}, {"data-lake": PRIMARY.ip})
     assert calls.inputs == [pinned]
     err = capsys.readouterr().err
     assert VOLUME.ip in err and "relabel" in err
@@ -1555,7 +1557,9 @@ def test_backup_listens_on_nothing():
 
 def test_seeded_marker_counts_only_for_the_primary_it_names(tmp_path):
     assert not sn.seeded_for(tmp_path, BACKUP)
-    (tmp_path / sn.SEEDED_FILE).write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    (tmp_path / sn.SEEDED_FILE).write_text(
+        json.dumps({"primary": BACKUP.primary}), encoding="utf-8"
+    )
     assert sn.seeded_for(tmp_path, BACKUP)
     # A new primary's filer holds no checkpoint for this backup: seed again.
     moved = sn.Node(role="backup", ip=BACKUP.ip, primary="100.9.9.9")
@@ -1570,7 +1574,9 @@ def test_an_unreadable_seeded_marker_means_seed_again(tmp_path, text):
 
 def test_weed_args_of_a_backup_follow_its_seeded_marker(tmp_path):
     assert "-initialSnapshot" in sn.weed_args(BACKUP, tmp_path)
-    (tmp_path / sn.SEEDED_FILE).write_text(json.dumps({"primary": BACKUP.primary}), encoding="utf-8")
+    (tmp_path / sn.SEEDED_FILE).write_text(
+        json.dumps({"primary": BACKUP.primary}), encoding="utf-8"
+    )
     assert "-initialSnapshot" not in sn.weed_args(BACKUP, tmp_path)
 
 
@@ -1673,7 +1679,9 @@ def test_install_of_a_backup_node_mints_no_keys_and_asks_for_no_firewall_rule(
 def test_main_accepts_the_backup_role(monkeypatch, tmp_path):
     installed: list[tuple] = []
     monkeypatch.setattr(sn, "HOME", tmp_path)
-    monkeypatch.setattr(sn, "install", lambda role, primary, home: installed.append((role, primary)))
+    monkeypatch.setattr(
+        sn, "install", lambda role, primary, home: installed.append((role, primary))
+    )
     assert sn.main(["install", "--role", "backup", "--primary", BACKUP.primary]) == 0
     assert installed == [("backup", BACKUP.primary)]
 
@@ -1687,7 +1695,9 @@ def test_status_on_a_backup_node_says_whether_it_is_seeded(tmp_path, monkeypatch
     home = _home(tmp_path, BACKUP)
     asked: list[str] = []
     monkeypatch.setattr(
-        sn, "_get_json", lambda url, timeout=10: asked.append(url) or _topology(f"{PRIMARY.ip}:8080")
+        sn,
+        "_get_json",
+        lambda url, timeout=10: asked.append(url) or _topology(f"{PRIMARY.ip}:8080"),
     )
     sn.status(None, home)
     assert asked == [f"http://{BACKUP.primary}:{sn.MASTER_PORT}/dir/status"]
