@@ -1343,6 +1343,8 @@ assert "sqlalchemy" not in sys.modules, "the script imported SQLAlchemy at impor
 url = f"sqlite:///{sys.argv[2]}/lake.sqlite"
 archive = dash.EnvArchive(archive_backend="local", archive_local_dir=sys.argv[2])
 surveyor = dash.Surveyor().start()
+while surveyor.warming:  # pages asked for meanwhile, as a woken dashboard's are
+    dash.answer("/", dash.Path(sys.argv[2]), surveyor)
 failures = [f"not imported by start: {name}" for name in
             ("sqlalchemy", "sqlalchemy.orm", "data_lake.archive.store")
             if name not in sys.modules]
@@ -1409,11 +1411,30 @@ def test_warm_imports_leaves_a_missing_module_to_the_survey_that_needs_it(monkey
     assert imported == ["not_installed", "sqlalchemy"]
 
 
-def test_surveyor_start_warms_imports_before_its_thread(monkeypatch):
+def test_the_worker_warms_imports_before_its_rounds_and_says_how_long(monkeypatch, capsys):
     calls: list[str] = []
     monkeypatch.setattr(dash, "warm_imports", lambda: calls.append("warm"))
+    monkeypatch.setattr(dash, "_clock", iter([10.0, 52.5]).__next__)
     surveyor = dash.Surveyor(interval=60)
-    monkeypatch.setattr(surveyor, "_loop", lambda: calls.append("loop"))
+    monkeypatch.setattr(surveyor, "_loop", lambda: calls.append(f"loop {surveyor.warming}"))
     surveyor.start()
     surveyor.stop()
-    assert calls == ["warm", "loop"]
+    assert calls == ["warm", "loop False"]
+    assert "lake-dashboard: imports warmed in 42.5 s" in capsys.readouterr().err
+
+
+def test_a_broken_import_is_logged_and_the_rounds_still_run(monkeypatch, capsys):
+    """Otherwise every page would say "surveying" forever."""
+
+    def broken():
+        raise ValueError("bad install")
+
+    calls: list[str] = []
+    monkeypatch.setattr(dash, "warm_imports", broken)
+    surveyor = dash.Surveyor(interval=60)
+    surveyor.warming = True
+    monkeypatch.setattr(surveyor, "_loop", lambda: calls.append(f"loop {surveyor.warming}"))
+    with pytest.raises(ValueError, match="bad install"):  # ends the thread, after its rounds
+        surveyor._run()
+    assert calls == ["loop False"]
+    assert "ValueError: bad install" in capsys.readouterr().err
