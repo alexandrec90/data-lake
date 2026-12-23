@@ -116,7 +116,8 @@ def _manifest_literal(tree: ast.Module, name: str) -> object:
     """The module-level literal bound to `name`, plain or annotated; `None` if absent
     or not a literal."""
     for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+        one: list[ast.expr] = [node.target] if isinstance(node, ast.AnnAssign) else []
+        targets = node.targets if isinstance(node, ast.Assign) else one
         value = getattr(node, "value", None)
         if value is None or not any(isinstance(t, ast.Name) and t.id == name for t in targets):
             continue
