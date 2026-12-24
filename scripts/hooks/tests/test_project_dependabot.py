@@ -82,6 +82,125 @@ def test_a_second_pass_changes_nothing(tmp_path):
     assert _read(root) == once
 
 
+# The pre-commit entry the template rendered until 2026-12-24, between two neighbours.
+RENDERED_PRE_COMMIT = """\
+updates:
+  - package-ecosystem: uv
+    versioning-strategy: lockfile-only
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # The revs `.pre-commit-config.yaml` pins.
+  - package-ecosystem: pre-commit
+    directory: /
+    ignore:
+      - dependency-name: "*devkit*"
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: github-actions
+    directory: /
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+"""
+BY_TYPE = '        update-types:\n          - "minor"\n          - "patch"\n'
+BY_NAME = '        patterns:\n          - "*"\n'
+LESS_ONE = BY_NAME + '        exclude-patterns:\n          - "*/pre-commit-hooks"\n'
+
+
+def test_the_pre_commit_group_devkit_rendered_is_regrouped_by_name(tmp_path):
+    """819f3d96: Dependabot's version class rejects `v0.16.0`, so an `update-types` group
+    held no hook, and ruff's minor came as a PR of its own in four projects."""
+    head, pre_commit, actions = RENDERED_PRE_COMMIT.partition("  - package-ecosystem: pre-commit")
+    expected = head + pre_commit + actions.replace(BY_TYPE, BY_NAME, 1)
+    root = _project(tmp_path, RENDERED_PRE_COMMIT)
+
+    assert pd.dependabot_pass(root) == [f"(pre-commit group by name) {pd.DEPENDABOT_FILE}"]
+
+    assert _read(root) == expected, "the uv and actions groups are kept: their versions parse"
+    assert pd.dependabot_pass(root) == [], "a second pull has nothing to change"
+
+
+def test_the_exclusion_devkit_rendered_for_a_day_is_dropped_with_its_reason(tmp_path):
+    """f032dc4e: `pre-commit-hooks` was left out as mostly majors; v4.0.1 to v4.6.0 were
+    seven minors and patches in a row, and each would have come as a PR of its own."""
+    grouped = RENDERED_PRE_COMMIT.replace(
+        BY_TYPE + "\n  - package-ecosystem: github-actions",
+        LESS_ONE + "\n  - package-ecosystem: github-actions",
+    )
+    pins = "  # The revs `.pre-commit-config.yaml` pins.\n"
+    why = " `pre-commit-hooks` stays out: its{}releases are mostly majors.\n"
+    # On one line as the template had it, and wrapped as one project copied it.
+    for number, gap in enumerate((" ", "\n  # ")):
+        text = grouped.replace(pins, pins.rstrip("\n") + why.format(gap))
+        assert text.count("stays out") == 1
+        root = _project(tmp_path / str(number), text)
+
+        assert pd.dependabot_pass(root) == [f"(pre-commit group by name) {pd.DEPENDABOT_FILE}"]
+
+        assert _read(root) == grouped.replace(LESS_ONE, BY_NAME)
+        assert pd.dependabot_pass(root) == []
+
+
+def test_a_wrapped_reason_is_dropped_from_a_crlf_file_too():
+    entry = "  - package-ecosystem: pre-commit\n    groups:\n      minor-and-patch:\n"
+    why = (
+        "  # Grouped by name. `pre-commit-hooks` stays out: its\n  # releases are mostly majors.\n"
+    )
+    text = ("updates:\n" + why + entry + LESS_ONE).replace("\n", "\r\n")
+    kept = "updates:\n  # Grouped by name.\n" + entry + BY_NAME
+    assert pd.with_named_hook_group(text) == kept.replace("\n", "\r\n")
+
+
+def test_both_edits_are_made_and_noted_in_one_pass(tmp_path):
+    root = _project(
+        tmp_path,
+        RENDERED_PRE_COMMIT.replace("    versioning-strategy: lockfile-only\n", ""),
+    )
+    assert pd.dependabot_pass(root) == [
+        f"(floor-keeping versioning-strategy) {pd.DEPENDABOT_FILE}: uv",
+        f"(pre-commit group by name) {pd.DEPENDABOT_FILE}",
+    ]
+    text = _read(root)
+    assert "versioning-strategy: lockfile-only\n" in text
+    assert text.count(BY_NAME) == 1
+
+
+def test_a_regrouped_file_keeps_its_line_endings_and_needs_no_last_newline():
+    crlf = RENDERED_PRE_COMMIT.replace("\n", "\r\n")
+    assert pd.with_named_hook_group(crlf) == pd.with_named_hook_group(RENDERED_PRE_COMMIT).replace(
+        "\n", "\r\n"
+    )
+    entry = "updates:\n  - package-ecosystem: pre-commit\n    groups:\n      minor-and-patch:\n"
+    assert pd.with_named_hook_group(entry + BY_TYPE.rstrip("\n")) == entry + BY_NAME
+
+
+def test_a_pre_commit_group_the_project_wrote_is_kept():
+    """Only the exact block devkit rendered is devkit's mistake to fix."""
+    entry = "updates:\n  - package-ecosystem: pre-commit\n    groups:\n"
+    group = "      minor-and-patch:\n"
+    for own in (
+        "      hooks:\n" + BY_TYPE,
+        group + BY_NAME,
+        group + LESS_ONE + '          - "*/mirrors-mypy"\n',
+        group + LESS_ONE.replace("pre-commit-hooks", "mirrors-mypy"),
+        group + '        update-types:\n          - "patch"\n',
+        group + BY_TYPE + '        patterns:\n          - "*ruff*"\n',
+        group + BY_TYPE + '      rest:\n        patterns:\n          - "*"\n',
+        group + "        # one PR for the lot\n" + BY_TYPE,
+    ):
+        assert pd.with_named_hook_group(entry + own) == entry + own
+
+
 def test_a_strategy_the_project_chose_is_kept_whatever_it_is():
     """Its decision, as with a settings key: the contract test names a bad one."""
     for strategy in ("lockfile-only", "increase", "widen"):

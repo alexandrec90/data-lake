@@ -386,4 +386,5 @@ heredocs to see why. That session was typed by a person, so it had the rule and 
 `agent_tabs.FILE_WRITES`, which only a launch through devkit carries.
 
 Edit has a quirk of its own: it drops `new_string`'s trailing space but not
-`old_string`'s, turning `x = 1` into `y =1`: end both on a non-space character.
+`old_string`'s, turning `x = 1` into `y =1`: end both on a non-space character. The rule
+once only pointed here, and a session that had read the pointer hit it (`bca140ec`).

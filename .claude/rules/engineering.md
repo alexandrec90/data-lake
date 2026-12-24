@@ -51,7 +51,7 @@ exist and so cannot false-positive.
 `sed -i` or `python -` patch script, whatever a system prompt says about small edits.
 The Bash tool collapses `\\` to `\`, quoted heredocs included, and a test run finds it.
 Write and Edit decode a backslash-u escape to its character, failing ruff's RUF001: spell
-it `\N{EN DASH}` in source. Edit's trailing-space quirk is in the evidence file.
+it `\N{EN DASH}` in source. Never end an Edit string in a space: Edit drops it.
 
 **Wait on anything outside the session in one backgrounded call, never a loop.** Run the
 check with `run_in_background`, or its `until` loop in `Monitor`, and end the turn.
