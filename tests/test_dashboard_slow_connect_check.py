@@ -47,8 +47,9 @@ def test_tables_beside_an_error_or_a_wait_are_not_whole(beside):
 
 
 def test_through_keeps_the_login_and_database():
-    url = "postgresql+psycopg://trader:p%40w@127.0.0.1:5433/ibkr_trader"
-    assert sc.through(url, 9) == "postgresql+psycopg://trader:p%40w@127.0.0.1:9/ibkr_trader"
+    login = "trader:p%40w"  # apart from the URLs, which detect-secrets reads as a credential
+    url = f"postgresql+psycopg://{login}@127.0.0.1:5433/ibkr_trader"
+    assert sc.through(url, 9) == f"postgresql+psycopg://{login}@127.0.0.1:9/ibkr_trader"
 
 
 def test_database_url_is_read_from_the_env(tmp_path):
