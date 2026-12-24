@@ -54,7 +54,8 @@ Write and Edit decode a backslash-u escape to its character, failing ruff's RUF0
 it `\N{EN DASH}` in source. Never end an Edit string in a space: Edit drops it.
 
 **Wait on anything outside the session in one backgrounded call, never a loop.** Run the
-check with `run_in_background`, or its `until` loop in `Monitor`, and end the turn.
+check with `run_in_background`, or its `until` loop in `Monitor`, and end the turn:
+a foreground loop beside other calls stalls them.
 
 **Issue commands bare; wrapping by reflex is a mistake.** A `grep`, a `python -c`, a test
 run, a `curl`, a heredoc: routing them through a wrapper buys no second bound.

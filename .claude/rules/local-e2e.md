@@ -100,7 +100,7 @@ never from the code you are about to change:
 | Key | |
 | --- | --- |
 | `request`, `symptom`, `asked` | the owner's words, and the date |
-| `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{work}`, `{python}` and `{home}` are filled in |
+| `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{work}`, `{python}` and `{home}` are filled in. One that counts events in a log counts from `DEVKIT_ACCEPTANCE_SINCE`, this machine's last clean install (local time, ISO; unset when none), or an event the fix ended keeps it red for good |
 | `[measure.<name>]` | the pass condition, as numbers: `max`, `min`, `below`, `above` |
 | `on` | the hostname, when only one machine can measure it; above the first `[measure]` table, like every key but the bounds |
 | `owner_switch` | for what the owner may switch off on purpose: commands printing `on = 0` while it is off, `on = 1` while on; off, the check is neither measured nor red |
