@@ -123,7 +123,9 @@ did not need to:
   and nothing short of merging it turns yours green. Merging is not a fixer's, and it is
   none of the three blockers either: write `logs/fix-blocked.md` with a line
   `Waits on: https://github.com/<owner>/<repo>/pull/<n>`, and the pass holds this
-  problem until that PR closes, then sends the next fixer.
+  problem until that PR closes, then sends the next fixer. A fix already merged in devkit
+  that no devkit release carries yet is the same wait: name that devkit PR, and the pass
+  holds this until a release has it.
 - **Is it an outage at a site this repository reads?** The same line, with the https URL
   that has to answer: `Waits on: https://<site>/<path>`. The pass holds the problem until
   a GET of it returns a body, then re-runs the red run. Check first that the site is what
