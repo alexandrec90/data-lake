@@ -295,6 +295,18 @@ def test_a_superseded_cancelled_gate_run_does_not_strand_a_green_pr():
     assert len(run.merges()) == 1, run.calls
 
 
+@pytest.mark.parametrize(
+    ("conclusion", "merged"), [("success", 1), ("failure", 0), (None, 0), ("", 0)]
+)
+def test_a_check_is_finished_once_it_has_a_conclusion(conclusion, merged):
+    """homelab #95: GitHub left a passed job at `in_progress` in a run it called complete
+    and green, and every sweep for nine hours said "still in_progress"."""
+    checks = [{"id": 1, "name": "Drift", "status": "in_progress", "conclusion": conclusion}]
+    run = FakeRun(world(**{"check-runs": {"check_runs": checks}}))
+    assert merger.main(env(), run) == 0
+    assert len(run.merges()) == merged, run.calls
+
+
 def test_a_newer_failed_run_still_blocks_over_an_older_pass():
     """The newest run decides in both directions: a re-run that failed is a failure."""
     checks = [

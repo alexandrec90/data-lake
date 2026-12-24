@@ -10,13 +10,14 @@ pass over this file, the way `project_settings.py` makes one over the settings.
 
 It **adds `versioning-strategy: lockfile-only` to each `uv` or `pip` entry that names no
 strategy, and rewrites `increase-if-necessary` -- the value devkit itself rendered until
-Dependabot's uv updater was seen ignoring it -- to the same**, and does nothing else. Under
+Dependabot's uv updater was seen ignoring it -- to the same**, and **regroups the
+`pre-commit` entry devkit rendered by name** (`with_named_hook_group`). Under
 `increase-if-necessary` that updater still rewrote data-lake's `pyarrow>=17` as
 `pyarrow>=26.0.0` and `boto3>=1.43.110` as `boto3>=1.43.114`, both releases its floor
 already allowed, and ibkr_trader, whose mlflow caps `pyarrow<26`, stopped resolving. Any
 other strategy the project wrote itself is its decision and is kept; if that value raises
-floors, the contract test says so, with the fix. The edit is textual, one line per entry,
-so the file's comments, order and line endings survive: a YAML round-trip would lose all
+floors, the contract test says so, with the fix. The edits are textual, a line or one
+block per entry, so the file's comments, order and line endings survive: a YAML round-trip would lose all
 three, and there is no YAML parser in the standard library anyway.
 
 `update_entries` is the read half, for what the fix pass needs to know about a project's
@@ -40,6 +41,31 @@ FLOOR_KEEPING_STRATEGY = "lockfile-only"
 # Strategies devkit once rendered itself that turned out to raise floors anyway, so a
 # project holding one holds devkit's mistake rather than a decision of its own.
 RETIRED_STRATEGIES = frozenset({"increase-if-necessary"})
+# The `pre-commit` entry's `groups:`: as devkit renders it, and the two it rendered until
+# 2026-12-24, which `with_named_hook_group` replaces.
+HOOK_GROUP_BY_NAME = (
+    "groups:",
+    "  minor-and-patch:",
+    "    patterns:",
+    '      - "*"',
+)
+RETIRED_HOOK_GROUPS = (
+    (
+        "groups:",
+        "  minor-and-patch:",
+        "    update-types:",
+        '      - "minor"',
+        '      - "patch"',
+    ),
+    (*HOOK_GROUP_BY_NAME, "    exclude-patterns:", '      - "*/pre-commit-hooks"'),
+)
+# The reason the template's comment gave for that exclusion, however a project wrapped it.
+_EXCLUSION_REASON = re.compile(
+    r"[\s#]*"
+    + r"[\s#]+".join(
+        map(re.escape, "`pre-commit-hooks` stays out: its releases are mostly majors.".split())
+    )
+)
 
 _HEAD = re.compile(r"(\s*-\s*)package-ecosystem:\s*['\"]?([\w-]+)")
 _STRATEGY = re.compile(r"versioning-strategy\s*:\s*['\"]?([\w-]+)")
@@ -129,6 +155,51 @@ def with_floor_keeping(text: str) -> tuple[str, list[str]]:
     return "".join(lines), [ecosystem for _index, ecosystem in changed]
 
 
+def _retired_hook_group(lines: list[str], index: int, indent: int) -> int:
+    """How many lines the `RETIRED_HOOK_GROUPS` block starting at `index` takes, 0 for none."""
+    for group in RETIRED_HOOK_GROUPS:
+        size = len(group)
+        if [row.rstrip() for row in lines[index : index + size]] != [
+            " " * indent + row for row in group
+        ]:
+            continue
+        after = next(filter(_is_code, lines[index + size :]), "")
+        if len(after) - len(after.lstrip()) <= indent:
+            return size
+        # Else the group, or `groups:`, goes on: the project added to it.
+    return 0
+
+
+def with_named_hook_group(text: str) -> str:
+    """`text` with a `pre-commit` group devkit once rendered selecting every hook by name.
+
+    Dependabot's `semver_grouping_rules.rb` leaves a dependency out of an `update-types`
+    group when its version does not parse, and a pre-commit version is the rev as
+    written: `v0.16.0` does not. So that group held no such hook, and each came as a PR of
+    its own (819f3d96). The group by name that replaced it left `pre-commit-hooks` out as
+    mostly majors, which it is not, so its minors still came alone (f032dc4e); the comment
+    saying so goes with it. Only a `groups:` that is exactly one of `RETIRED_HOOK_GROUPS`,
+    comments included, is replaced: any other is the project's own.
+    """
+    lines = text.splitlines(keepends=True)
+    dash: int | None = None  # the open pre-commit entry's column; None outside one
+    for index, line in enumerate(lines):
+        if not _is_code(line):
+            continue
+        indent = len(line) - len(line.lstrip())
+        if head := _HEAD.match(line):
+            dash = indent if head.group(2) == "pre-commit" else None
+        elif dash is not None and indent <= dash:
+            dash = None
+        size = _retired_hook_group(lines, index, indent) if dash is not None else 0
+        if not size:
+            continue
+        ending = "\r\n" if line.endswith("\r\n") else "\n"
+        lines[index : index + size] = [" " * indent + row + ending for row in HOOK_GROUP_BY_NAME]
+        return _EXCLUSION_REASON.sub("", "".join(lines), count=1)
+    return text
+
+
 def _items(text: str) -> list[list[tuple[int, str]]]:
     """Each item of the top-level `updates:` list, as `(column, text)` per code line; a
     head's `- ` counts as indent, so the item's own keys share one column."""
@@ -187,11 +258,19 @@ def dependabot_pass(root: Path) -> list[str]:
         text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return []
-    updated, ecosystems = with_floor_keeping(text)
-    if not ecosystems:
+    notes = []
+    kept, ecosystems = with_floor_keeping(text)
+    if ecosystems:
+        notes.append(
+            f"(floor-keeping versioning-strategy) {DEPENDABOT_FILE}: {', '.join(ecosystems)}"
+        )
+    updated = with_named_hook_group(kept)
+    if updated != kept:
+        notes.append(f"(pre-commit group by name) {DEPENDABOT_FILE}")
+    if not notes:
         return []
     try:
         path.write_bytes(updated.encode("utf-8"))
     except OSError:
         return []
-    return [f"(floor-keeping versioning-strategy) {DEPENDABOT_FILE}: {', '.join(ecosystems)}"]
+    return notes

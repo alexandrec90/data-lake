@@ -242,13 +242,17 @@ def blocking_checks(repo: str, sha: str, run) -> list[str]:
 
     This workflow's own jobs (`OWN_JOBS`) are not evidence either way and are passed over.
     Only the newest run of each check counts (`newest_per_name`).
+
+    A check is finished once it has a conclusion, whatever its `status` says: GitHub gives
+    one only at the end. homelab #95's drift job sat at `in_progress` with `success`, in a
+    run GitHub called complete, and three sweeps in nine hours waited for it.
     """
     payload = gh_json(f"repos/{repo}/commits/{sha}/check-runs?per_page=100", run) or {}
     blocking = []
     for check in newest_per_name(payload.get("check_runs") or []):
         if check.get("name") in OWN_JOBS:
             continue
-        if check.get("status") != "completed":
+        if check.get("status") != "completed" and not check.get("conclusion"):
             blocking.append(f"{check.get('name')} (still {check.get('status')})")
         elif check.get("conclusion") not in PASSING_CONCLUSIONS:
             blocking.append(f"{check.get('name')} ({check.get('conclusion')})")
