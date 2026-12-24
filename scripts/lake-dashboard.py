@@ -18,7 +18,9 @@ database itself listed it, and the server answers on 127.0.0.1 only.
 **A request never surveys.** Table counts, sizes and "last updated" cost a round trip per
 table and an index probe per table, so a background `Surveyor` computes them every
 `SURVEY_SECONDS` and a page reads its last result; a source it has not reached yet draws as
-"surveying" and the page refreshes itself (`.claude/rules/dashboards.md`). What it shows:
+"surveying" and the page refreshes itself (`.claude/rules/dashboards.md`). A database's
+first round shows each table once it is read: the whole round over ibkr_trader took ten
+minutes after a boot at 100% CPU on 2026-12-24, and 17 s once warm. What it shows:
 
 - **rows**: Postgres's estimate (`n_live_tup`, else `reltuples` from the last ANALYZE), so
   nothing scans a large table; an exact count elsewhere.
@@ -650,10 +652,13 @@ def latest(
     return value if value.tzinfo else value.replace(tzinfo=UTC)
 
 
-def list_tables(engine: Any) -> list[TableInfo]:
+def list_tables(
+    engine: Any, progress: Callable[[Sequence[TableInfo], int], None] | None = None
+) -> list[TableInfo]:
     """Every user table, with its rows, size and last update.
 
     Rows are Postgres's estimate, an exact count elsewhere; size is Postgres's alone.
+    `progress` is told, after each table, those read so far and how many are left.
     """
     from sqlalchemy import func, inspect, select, table
 
@@ -689,6 +694,8 @@ def list_tables(engine: Any) -> list[TableInfo]:
             chunks = updated_chunks(hypertables.get((s, n)), chosen[0])
             updated = latest(engine, s, n, *chosen, chunks=chunks)
         tables.append(TableInfo(s, n, rows, size, updated, chosen[0] if chosen else None))
+        if progress is not None:
+            progress(tables, len(names) - len(tables))
     return tables
 
 
@@ -802,10 +809,13 @@ def _newest(stamps: Iterable[datetime | None]) -> datetime | None:
 
 @dataclass(frozen=True)
 class DatabaseSurvey:
+    """`remaining` is how many tables a first round has still to read; 0 once whole."""
+
     taken_at: datetime
     tables: tuple[TableInfo, ...] = ()
     bytes: int | None = None
     error: BaseException | None = None
+    remaining: int = 0
 
     @property
     def updated(self) -> datetime | None:
@@ -828,17 +838,32 @@ class ArchiveSurvey:
         return _newest(d.updated_at for d in self.datasets)
 
 
-def survey_database(url: str, engine_for: Callable[[str], Any]) -> DatabaseSurvey:
+def survey_database(
+    url: str,
+    engine_for: Callable[[str], Any],
+    progress: Callable[[DatabaseSurvey], None] | None = None,
+) -> DatabaseSurvey:
     """One database's tables, size and last update; a database that is down is a survey
-    holding its error. Anything else raised is a bug here, and raises."""
+    holding its error. Anything else raised is a bug here, and raises. `progress` is
+    handed the survey so far after each table but the last."""
     now = datetime.now(UTC)
+
+    def so_far(tables: Sequence[TableInfo], remaining: int) -> None:
+        if progress is not None and remaining:
+            progress(DatabaseSurvey(now, by_name(tables), remaining=remaining))
+
     try:
         engine = engine_for(url)
-        tables = list_tables(engine)
+        tables = list_tables(engine, so_far)
         size = database_bytes(engine)
     except _database_errors() as exc:
         return DatabaseSurvey(now, error=exc)
-    return DatabaseSurvey(now, tuple(sorted(tables, key=lambda t: (t.schema, t.name))), size)
+    return DatabaseSurvey(now, by_name(tables), size)
+
+
+def by_name(tables: Iterable[TableInfo]) -> tuple[TableInfo, ...]:
+    """The tables in the order a page lists them."""
+    return tuple(sorted(tables, key=lambda t: (t.schema, t.name)))
 
 
 def survey_archive(settings: EnvArchive, store_for: Callable[[EnvArchive], Any]) -> ArchiveSurvey:
@@ -897,6 +922,15 @@ class Surveyor:
         with self._lock:
             self._results[key] = result
 
+    def _store_part(self, key: tuple[str, str], part: DatabaseSurvey) -> None:
+        """Keep an unfinished survey, unless a finished one is there: a later round never
+        takes tables off a page that has them all."""
+        with self._lock:
+            last = self._results.get(key)
+            if isinstance(last, DatabaseSurvey) and last.error is None and not last.remaining:
+                return
+            self._results[key] = part
+
     def _keep(self, key: tuple[str, str], survey: Callable[[], Any], failed: Any) -> None:
         """Keep `survey()`'s result under `key`. A bug is kept as a `failed` survey holding
         it, so its page shows it, then re-raised: it ends only this pool task, whose future
@@ -916,7 +950,9 @@ class Surveyor:
                 pool.submit(
                     self._keep,
                     ("db", db.url),
-                    lambda db=db: survey_database(db.url, self.engine_for),
+                    lambda db=db: survey_database(
+                        db.url, self.engine_for, lambda part: self._store_part(("db", db.url), part)
+                    ),
                     DatabaseSurvey,
                 )
             for archive in sources.archives:
@@ -1107,6 +1143,8 @@ def render_index(sources: Sources, surveys: Surveyor | None = None) -> str:
         rows = []
         for d in sources.databases:
             survey = surveys.database(d)
+            if survey is not None and survey.remaining:
+                survey = None  # the count and newest date of some tables are not the database's
             waiting |= survey is None
             rows.append(
                 f'<tr><td><a href="{e(link("db", d.name))}">{e(d.name)}</a></td>'
@@ -1159,13 +1197,17 @@ def render_database(db: Database, surveys: Surveyor | None = None) -> str:
         f"{updated_cell(t.updated, t.updated_column)}</tr>"
         for t in survey.tables
     )
+    summary = (
+        f"{len(survey.tables)} tables, {PENDING} {survey.remaining} more"
+        if survey.remaining
+        else f"{len(survey.tables)} tables \N{MIDDLE DOT} {size(survey.bytes)}{surveyed_at(survey)}"
+    )
     body = (
-        f'<p class="muted">{e(safe_url(db.url))} \N{MIDDLE DOT} {len(survey.tables)} tables'
-        f" \N{MIDDLE DOT} {size(survey.bytes)}{surveyed_at(survey)}"
+        f'<p class="muted">{e(safe_url(db.url))} \N{MIDDLE DOT} {summary}'
         " \N{MIDDLE DOT} Postgres row counts are estimates; hover a date for its column</p>"
         f"<table><tr><th>table</th><th>rows</th>{SUMMARY_HEADS}</tr>{rows}</table>"
     )
-    return page(db.name, body, crumbs)
+    return page(db.name, body, crumbs, refresh=survey.remaining > 0)
 
 
 def render_table(

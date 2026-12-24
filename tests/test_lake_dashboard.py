@@ -506,6 +506,63 @@ def test_render_database_not_yet_surveyed_waits_and_refreshes():
     assert "surveying" in body and 'http-equiv="refresh"' in body
 
 
+def two_tables(path: Path) -> str:
+    """`sqlite_db` with a second table, listed before `listings`."""
+    url = sqlite_db(path)
+    engine = create_engine(url)
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE bars (id INTEGER PRIMARY KEY)"))
+    engine.dispose()
+    return url
+
+
+def test_by_name_orders_tables_by_schema_then_name():
+    tables = [dash.TableInfo(s, n, 1) for s, n in (("b", "a"), ("a", "z"), ("a", "c"))]
+    assert [(t.schema, t.name) for t in dash.by_name(tables)] == [
+        ("a", "c"),
+        ("a", "z"),
+        ("b", "a"),
+    ]
+
+
+def pages_during(surveyor, db, monkeypatch) -> list[tuple[str, str]]:
+    """The database's page and the index as they stood when each table's read began."""
+    seen: list[tuple[str, str]] = []
+    real = dash.updated_column
+    sources = dash.Sources(databases=[db])
+
+    def watched(*args):
+        seen.append((dash.render_database(db, surveyor), dash.render_index(sources, surveyor)))
+        return real(*args)
+
+    monkeypatch.setattr(dash, "updated_column", watched)
+    surveyor.survey(sources)
+    return seen
+
+
+def test_a_first_survey_shows_each_table_as_soon_as_it_is_read(tmp_path, monkeypatch):
+    """2026-12-24: after a boot at 100% CPU the first round over ibkr_trader took 10 min.
+    price_bars was counted in the first of them, and its page said "surveying" for all 10."""
+    db = dash.Database("app", two_tables(tmp_path / "app.db"))
+    surveyor = dash.Surveyor()
+    [(first, _), (second, index)] = pages_during(surveyor, db, monkeypatch)
+    assert ">bars</a>" not in first and "surveying" in first
+    assert ">bars</a>" in second and ">listings</a>" not in second
+    assert "1 more" in second and 'http-equiv="refresh"' in second
+    assert "surveying" in index and 'http-equiv="refresh"' in index, "no part-count as a total"
+    done = dash.render_database(db, surveyor)
+    assert ">listings</a>" in done and "surveying" not in done
+    assert 'http-equiv="refresh"' not in done
+
+
+def test_a_later_round_never_replaces_a_whole_survey_with_a_part(tmp_path, monkeypatch):
+    db = dash.Database("app", two_tables(tmp_path / "app.db"))
+    surveyor = surveyed(dash.Sources(databases=[db]))
+    for page, index in pages_during(surveyor, db, monkeypatch):
+        assert ">bars</a>" in page and ">listings</a>" in page
+        assert "surveying" not in page and "surveying" not in index
+
+
 def test_survey_database_lets_a_bug_raise_rather_than_show_it():
     def broken(_url):
         raise TypeError("a bug in this script, not a database that is down")
