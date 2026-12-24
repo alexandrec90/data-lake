@@ -1,0 +1,35 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# Written by the robo QA session that failed #200 on 2026-12-24. #200 promised that a first
+# survey's page would list each table once it is read, through a wake at 100% CPU. In one, a
+# new connection to ibkr_trader's Postgres took 5.9, 8.0, 14.5 and 20.8 s (0.03 s on a quiet
+# PC), and the survey, which opened one per query and gave each 5 s, showed an error instead.
+#
+# This wakes a dashboard of its own over ibkr_trader's real database and reads the page the
+# owner would. Only the connecting is slowed, to the longest time measured, by a loopback
+# relay: saturating the CPU itself on every health run would starve the PC the collectors
+# run on.
+
+request = "A first survey was published only once every table had been read, so the page said 'surveying' the whole time ... The CPU was at 100% ... The Surveyor keeps the unfinished survey for the database's page, which lists the tables read so far, says how many are left and keeps refreshing. (PR #200)"
+symptom = "On 2026-12-24, in fresh wakes of the installed dashboard with the CPU saturated, social-scraper's page listed 1 table with 17 more to come at 4.1 s, and at 34.3 s an OperationalError (ConnectionTimeout) replaced it: no tables, no refresh. ibkr_trader's page showed the same error at 31.2, 74.7 and 75.4 s in three wakes, having listed no table."
+asked = "2026-12-24"
+on = "DESKTOP-B9FC8VP"
+
+run = [
+  '"{python}" "{checkout}\checks\dashboard_slow_connect.py" --env "{home}\vs-code\ibkr_trader\.env" --connect-seconds 21',
+]
+
+# `uv run` may sync the extras first; then the script watches the page for up to WATCH_S.
+timeout = 900
+
+# The page ended listing every table, with no error on it and nothing left to survey.
+[measure.whole]
+min = 1
+
+# How many listed tables the page ever dropped again.
+[measure.tables_lost]
+max = 0
+
+# How long the page took to list its first table: 21 s of it is the one slow connect.
+[measure.first_table_seconds]
+max = 90
