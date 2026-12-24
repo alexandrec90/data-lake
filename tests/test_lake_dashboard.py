@@ -563,6 +563,95 @@ def test_a_later_round_never_replaces_a_whole_survey_with_a_part(tmp_path, monke
         assert "surveying" not in page and "surveying" not in index
 
 
+def fail_after_first_table(monkeypatch):
+    """Every survey from here on loses its connection reading its second table."""
+    real, reads = dash.updated_column, []
+
+    def failing(inspector, schema, name, rows):
+        reads.append(name)
+        if name != "bars":
+            raise ConnectionRefusedError("connection timeout expired")
+        return real(inspector, schema, name, rows)
+
+    monkeypatch.setattr(dash, "updated_column", failing)
+    return reads
+
+
+def test_a_first_survey_that_fails_midway_keeps_the_tables_it_read(tmp_path, monkeypatch):
+    """2026-12-24, at 100% CPU: social-scraper's page listed a table, then a connection
+    timeout replaced it with the error alone, and the page stopped refreshing."""
+    db = dash.Database("app", two_tables(tmp_path / "app.db"))
+    sources = dash.Sources(databases=[db])
+    with monkeypatch.context() as broken:
+        reads = fail_after_first_table(broken)
+        surveyor = surveyed(sources)
+        body = dash.render_database(db, surveyor)
+        assert reads == ["bars", "listings"]
+        assert ">bars</a>" in body and "connection timeout expired" in body
+        assert "1 more" in body and 'http-equiv="refresh"' in body
+        assert "connection timeout expired" in dash.render_index(sources, surveyor)
+    surveyor.survey(sources)
+    done = dash.render_database(db, surveyor)
+    assert ">listings</a>" in done
+    assert "connection timeout expired" not in done and "surveying" not in done
+
+
+def test_a_later_round_that_fails_keeps_the_whole_survey_beside_its_error(tmp_path, monkeypatch):
+    db = dash.Database("app", two_tables(tmp_path / "app.db"))
+    sources = dash.Sources(databases=[db])
+    surveyor = surveyed(sources)
+    fail_after_first_table(monkeypatch)
+    for _ in range(2):  # the round after a failed one starts from its error
+        surveyor.survey(sources)
+        body = dash.render_database(db, surveyor)
+        assert ">bars</a>" in body and ">listings</a>" in body
+        assert "connection timeout expired" in body and "more" not in body
+
+
+def test_a_part_never_replaces_a_longer_one():
+    db = dash.Database("x", "sqlite://")
+    key = ("db", db.url)
+    surveyor = dash.Surveyor()
+    now = datetime.now(UTC)
+    one, two = dash.TableInfo("main", "a", 1), dash.TableInfo("main", "b", 1)
+    surveyor._store_part(key, dash.DatabaseSurvey(now, (one, two), remaining=1))
+    surveyor._store(key, dash.DatabaseSurvey(now, error=OSError("down")))
+    surveyor._store_part(key, dash.DatabaseSurvey(now, (one,), remaining=2))
+    assert surveyor.database(db).tables == (one, two)
+
+
+def test_a_survey_makes_every_query_on_one_connection(tmp_path):
+    """One connect per query, at 6 to 21 s each on a busy PC, lost the round on 2026-12-24."""
+    from sqlalchemy import event
+
+    opened, closed = [], []
+
+    def engine_for(url):
+        engine = dash.open_survey_engine(url)
+        event.listen(engine, "connect", lambda *_: opened.append(1))
+        event.listen(engine, "close", lambda *_: closed.append(1))
+        return engine
+
+    survey = dash.survey_database(two_tables(tmp_path / "app.db"), engine_for)
+    assert len(survey.tables) == 2
+    assert (len(opened), len(closed)) == (1, 1)
+
+
+def test_a_survey_waits_longer_to_connect_than_a_page_request(monkeypatch):
+    import sqlalchemy
+
+    waits = []
+    monkeypatch.setattr(
+        sqlalchemy,
+        "create_engine",
+        lambda _url, **kwargs: waits.append(kwargs["connect_args"]["connect_timeout"]),
+    )
+    dash.open_engine("postgresql+psycopg://u:p@h/db")
+    dash.Surveyor().engine_for("postgresql+psycopg://u:p@h/db")
+    assert waits[0] == 5
+    assert waits[1] > 21, "the slowest connect measured at 100% CPU was 20.8 s"
+
+
 def test_survey_database_lets_a_bug_raise_rather_than_show_it():
     def broken(_url):
         raise TypeError("a bug in this script, not a database that is down")

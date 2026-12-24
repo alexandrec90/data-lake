@@ -59,7 +59,7 @@ import time
 import traceback
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -73,6 +73,9 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
 CELL_CHARS = 160
 CONNECT_SECONDS = 5
+# How long a survey waits for its one connection, with no request waiting on it. At 100%
+# CPU on 2026-12-24 connecting took 5.9 to 20.8 s, against 0.03 s on a quiet PC.
+SURVEY_CONNECT_SECONDS = 60
 STATEMENT_MS = 15_000
 
 # The worker: a full round every SURVEY_SECONDS, SURVEY_WORKERS sources at once, so one
@@ -339,21 +342,34 @@ def shown_schema(schema: str) -> bool:
     return schema not in SYSTEM_SCHEMAS and not schema.startswith(HIDDEN_SCHEMA_PREFIXES)
 
 
-def open_engine(url: str) -> Any:
-    """A pool-less engine whose Postgres sessions are read-only and time-bounded, made under
-    `_OPENING` because `create_engine` imports the URL's dialect and driver."""
+def open_engine(
+    url: str, connect_seconds: int = CONNECT_SECONDS, hold_connection: bool = False
+) -> Any:
+    """An engine whose Postgres sessions are read-only and time-bounded, made under
+    `_OPENING` because `create_engine` imports the URL's dialect and driver. It connects
+    anew for each use, unless `hold_connection`: then its user disposes of it."""
     from sqlalchemy import create_engine
     from sqlalchemy.engine import make_url
-    from sqlalchemy.pool import NullPool
+    from sqlalchemy.pool import NullPool, QueuePool
 
     connect_args: dict[str, Any] = {}
     if make_url(url).get_backend_name() == "postgresql":
         connect_args = {
-            "connect_timeout": CONNECT_SECONDS,
+            "connect_timeout": connect_seconds,
             "options": (f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_MS}"),
         }
+    pool: dict[str, Any] = {"poolclass": NullPool}
+    if hold_connection:
+        pool = {"poolclass": QueuePool, "pool_size": 1}
     with _OPENING:
-        return create_engine(url, poolclass=NullPool, connect_args=connect_args)
+        return create_engine(url, connect_args=connect_args, **pool)
+
+
+def open_survey_engine(url: str) -> Any:
+    """`open_engine` for a survey, which makes several queries per table: one connection
+    for them all. Connecting for each, with 5 s to do it, lost whole rounds to one slow
+    connect on a busy PC (2026-12-24)."""
+    return open_engine(url, SURVEY_CONNECT_SECONDS, hold_connection=True)
 
 
 def estimate_rows(live: int | None, reltuples: float | None, heap_bytes: int | None) -> int | None:
@@ -809,7 +825,9 @@ def _newest(stamps: Iterable[datetime | None]) -> datetime | None:
 
 @dataclass(frozen=True)
 class DatabaseSurvey:
-    """`remaining` is how many tables a first round has still to read; 0 once whole."""
+    """`remaining` is how many tables a first round has still to read; 0 once whole.
+
+    With an `error`, `tables` are those read before it, by this round or an earlier one."""
 
     taken_at: datetime
     tables: tuple[TableInfo, ...] = ()
@@ -854,8 +872,11 @@ def survey_database(
 
     try:
         engine = engine_for(url)
-        tables = list_tables(engine, so_far)
-        size = database_bytes(engine)
+        try:
+            tables = list_tables(engine, so_far)
+            size = database_bytes(engine)
+        finally:
+            engine.dispose()
     except _database_errors() as exc:
         return DatabaseSurvey(now, error=exc)
     return DatabaseSurvey(now, by_name(tables), size)
@@ -887,7 +908,7 @@ class Surveyor:
     def __init__(
         self,
         root: Path | None = None,
-        engine_for: Callable[[str], Any] = open_engine,
+        engine_for: Callable[[str], Any] = open_survey_engine,
         store_for: Callable[[EnvArchive], Any] = open_store,
         interval: float = SURVEY_SECONDS,
         lake_root: Path = REPO_ROOT,
@@ -919,16 +940,22 @@ class Surveyor:
         return found
 
     def _store(self, key: tuple[str, str], result: DatabaseSurvey | ArchiveSurvey) -> None:
+        """Keep a round's result. A failed one adds its error to the tables already read
+        rather than taking them off the page."""
         with self._lock:
+            last = self._results.get(key)
+            if isinstance(last, DatabaseSurvey) and last.tables and result.error is not None:
+                result = replace(last, error=result.error)
             self._results[key] = result
 
     def _store_part(self, key: tuple[str, str], part: DatabaseSurvey) -> None:
-        """Keep an unfinished survey, unless a finished one is there: a later round never
-        takes tables off a page that has them all."""
+        """Keep an unfinished survey, unless a finished one or a longer part is there: a
+        later round never takes tables off a page."""
         with self._lock:
             last = self._results.get(key)
-            if isinstance(last, DatabaseSurvey) and last.error is None and not last.remaining:
-                return
+            if isinstance(last, DatabaseSurvey) and (last.error is None or last.tables):
+                if not last.remaining or len(last.tables) > len(part.tables):
+                    return
             self._results[key] = part
 
     def _keep(self, key: tuple[str, str], survey: Callable[[], Any], failed: Any) -> None:
@@ -1143,7 +1170,7 @@ def render_index(sources: Sources, surveys: Surveyor | None = None) -> str:
         rows = []
         for d in sources.databases:
             survey = surveys.database(d)
-            if survey is not None and survey.remaining:
+            if survey is not None and survey.remaining and survey.error is None:
                 survey = None  # the count and newest date of some tables are not the database's
             waiting |= survey is None
             rows.append(
@@ -1189,8 +1216,9 @@ def render_database(db: Database, surveys: Surveyor | None = None) -> str:
     survey = (surveys or Surveyor()).database(db)
     if survey is None:
         return page(db.name, where + f"<p>{PENDING}</p>", crumbs, refresh=True)
-    if survey.error is not None:  # a database that is down is a page, not a crash
-        return page(db.name, where + error_block(survey.error), crumbs)
+    failed = error_block(survey.error) if survey.error is not None else ""
+    if failed and not survey.tables:  # a database that is down is a page, not a crash
+        return page(db.name, where + failed, crumbs)
     rows = "".join(
         f'<tr><td><a href="{e(link("db", db.name, t.schema, t.name))}">{e(t.label)}</a></td>'
         f'<td class="num">{count(t.rows)}</td><td class="num">{size(t.bytes)}</td>'
@@ -1205,7 +1233,7 @@ def render_database(db: Database, surveys: Surveyor | None = None) -> str:
     body = (
         f'<p class="muted">{e(safe_url(db.url))} \N{MIDDLE DOT} {summary}'
         " \N{MIDDLE DOT} Postgres row counts are estimates; hover a date for its column</p>"
-        f"<table><tr><th>table</th><th>rows</th>{SUMMARY_HEADS}</tr>{rows}</table>"
+        f"{failed}<table><tr><th>table</th><th>rows</th>{SUMMARY_HEADS}</tr>{rows}</table>"
     )
     return page(db.name, body, crumbs, refresh=survey.remaining > 0)
 
