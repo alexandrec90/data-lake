@@ -113,6 +113,8 @@ and the owner gets its numbers. A fail comes back as a `health::check::<project>
 red. A fixer sent at one fixes the system and never loosens the check, unless the red
 says the fault is the check itself: then it repairs the command that broke, or makes the
 check measure the request, every bound kept or tightened, and a checker judges that edit.
+A check red only over an event older than the fix's install has its start moved to that
+install, and nothing else.
 The second fail goes to the owner. A passed check is measured again on every fire. Measuring the symptom before the
 fix is research, and allowed. "Should work" is not a result.
 
