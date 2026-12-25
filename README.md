@@ -81,7 +81,7 @@ configured archive store and upserts it into `social_posts` on `(platform, exter
 `sentiment` left NULL for the consumer to score:
 
 ```python
-SocialScraperConnector().fetch()                     # every platform; returns rows upserted
+SocialScraperConnector().fetch()  # every platform; returns rows upserted
 SocialScraperConnector().fetch(platforms=["reddit"])
 ```
 
