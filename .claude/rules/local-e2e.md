@@ -111,9 +111,9 @@ The same job hands each new or edited check to a checker session (devkit's
 and judges whether it measures what the owner asked. Only its pass closes the request,
 and the owner gets its numbers. A fail comes back as a `health::check::<project>::<id>`
 red. A fixer sent at one fixes the system and never loosens the check, unless the red
-says the fault is the check itself: then it makes the check measure the request, every
-bound kept or tightened, and a checker judges that edit. The second fail goes to the
-owner. A passed check is measured again on every fire. Measuring the symptom before the
+says the fault is the check itself: then it repairs the command that broke, or makes the
+check measure the request, every bound kept or tightened, and a checker judges that edit.
+The second fail goes to the owner. A passed check is measured again on every fire. Measuring the symptom before the
 fix is research, and allowed. "Should work" is not a result.
 
 **Measure the symptom on the owner's real content, never on a stand-in.** A speaker fix

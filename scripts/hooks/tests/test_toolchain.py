@@ -983,6 +983,120 @@ def test_a_failed_resync_is_reported_and_the_run_carries_on_unstamped(tmp_path, 
     assert tc.stale_dependency(root) == root / "uv.lock", "still stale, so the next run retries"
 
 
+# --- a tree `.venv` on another Python than the pin: `moved_pin` ------------------------
+
+
+def _off_pin(tmp_path: Path, pin: str = "3.14") -> Path:
+    """A synced tree whose `.venv` is on 3.12 and whose manifest pins `pin`."""
+    root = _checkout(tmp_path, LOCKED | {".devkit.toml": f'[python]\nversion = "{pin}"\n'})
+    _venv(root, age=-60)
+    (root / ".venv" / "pyvenv.cfg").write_text("version_info = 3.12\n", encoding="utf-8")
+    return root
+
+
+class Builds(FakeRun):
+    """An install that builds the `.venv` on `version`, as `uv sync --python` does."""
+
+    def __init__(self, root: Path, version: str = "3.14", returncode: int = 0):
+        super().__init__(root, returncode)
+        self.version = version
+
+    def __call__(self, cmd, **kwargs):
+        done = super().__call__(cmd, **kwargs)
+        if kwargs.get("capture_output") and not self.returncode:
+            cfg = self.root / ".venv" / "pyvenv.cfg"
+            cfg.write_text(f"version_info = {self.version}\n", encoding="utf-8")
+        return done
+
+
+@pytest.fixture
+def on_the_machine(monkeypatch):
+    """Judged as on a PC, where the suite itself may run in a container."""
+    monkeypatch.setattr(tc, "in_container", lambda: False)
+
+
+def test_a_moved_python_pin_rebuilds_the_venv_before_the_run(tmp_path, on_the_machine, capsys):
+    """95794d50: 3.12 to 3.14 in `.devkit.toml`, and `run-tests.py --all` printed "passed,
+    the whole suite" from the 3.12 `.venv`."""
+    root = _off_pin(tmp_path)
+    run = Builds(root)
+    assert tc.rerun_in_venv(root, ABSENT, root / "x.py", ["--all"], env={}, run=run) == 7
+    assert [cmd for cmd, _ in run.calls] == [
+        ["uv", "sync", "--all-extras", "--all-groups", "--python", "3.14"],
+        [str(tc.venv_python(root)), str(root / "x.py"), "--all"],
+    ]
+    assert "just rebuilt on Python 3.14; re-running under" in capsys.readouterr().err
+    assert tc.moved_pin(root, ABSENT, {}) == "", "rebuilt once, not on every run"
+
+
+@pytest.mark.parametrize("built", ["", "3.13"], ids=["install-failed", "wrong-python"])
+def test_a_venv_that_cannot_reach_its_pin_stops_the_run(tmp_path, on_the_machine, capsys, built):
+    root = _off_pin(tmp_path)
+    run = Builds(root, built, returncode=0 if built else 1)
+    code = tc.rerun_in_venv(root, ABSENT, root / "run-tests.py", [], env={}, run=run)
+    assert code == tc.UNPROVISIONED
+    assert len(run.calls) == 1, "nothing ran on the wrong Python"
+    assert "pins Python 3.14" in capsys.readouterr().err
+    friction = (root / tc.FRICTION_FILE).read_text(encoding="utf-8")
+    assert friction.startswith("- run-tests.py: toolchain.py could not rebuild")
+    assert tc.venv_python(root).is_file(), "a failed install puts the old .venv back"
+
+
+def test_a_run_from_inside_the_venv_it_must_replace_says_which_python_to_use(
+    tmp_path, on_the_machine, monkeypatch, capsys
+):
+    root = _off_pin(tmp_path)
+    monkeypatch.setattr(tc, "runs_tree_venv", lambda r: r == root)
+    monkeypatch.setattr(tc.venv_pin, "in_use", lambda venv: True)
+    run = Builds(root)
+    code = tc.rerun_in_venv(root, "json", root / "run-tests.py", [], env={}, run=run)
+    assert code == tc.UNPROVISIONED
+    assert run.calls == []
+    assert "run run-tests.py with the machine's `python`" in capsys.readouterr().err
+    assert not (root / tc.FRICTION_FILE).exists(), "the next command fixes it"
+
+
+def test_moved_pin_judges_only_a_venv_this_run_uses_and_may_replace(
+    tmp_path, on_the_machine, monkeypatch
+):
+    root = _off_pin(tmp_path)
+    assert tc.moved_pin(root, ABSENT, {}) == "3.14"
+    assert tc.moved_pin(root, "json", {}) == "", "stays on this interpreter"
+    assert tc.moved_pin(root, ABSENT, {"CI": "true"}) == ""
+    assert tc.moved_pin(root, ABSENT, {tc.RERUN_ENV: "1"}) == ""
+    with monkeypatch.context() as patch:
+        patch.setattr(tc, "borrowed_venv", lambda r: True)
+        assert tc.moved_pin(root, ABSENT, {}) == ""
+    monkeypatch.setattr(tc, "in_container", lambda: True)
+    assert tc.moved_pin(root, ABSENT, {}) == ""
+
+
+def test_a_linked_venv_is_borrowed(tmp_path, monkeypatch):
+    root = _off_pin(tmp_path)
+    assert not tc.borrowed_venv(root)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == root / ".venv")
+    assert tc.borrowed_venv(root)
+
+
+def test_rebuild_on_pin_answers_why_it_could_not(tmp_path):
+    root = _off_pin(tmp_path)
+    assert "did not finish" in tc.rebuild_on_pin(root, {}, Builds(root, returncode=1))
+    assert tc.rebuild_on_pin(root, {}, Builds(root)) == ""
+
+
+def test_only_a_rebuild_the_caller_cannot_fix_is_filed(tmp_path):
+    script = tmp_path / "run-tests.py"
+    held = tc.venv_pin.IN_USE
+    assert tc.report_off_pin(tmp_path, "3.14", script, held) == tc.UNPROVISIONED
+    assert not (tmp_path / tc.FRICTION_FILE).exists()
+    assert tc.report_off_pin(tmp_path, "3.14", script, "uv failed") == tc.UNPROVISIONED
+    assert (tmp_path / tc.FRICTION_FILE).is_file()
+
+
+def test_a_venv_on_its_pin_has_not_moved(tmp_path, on_the_machine):
+    assert tc.moved_pin(_off_pin(tmp_path, pin="3.12"), ABSENT, {}) == ""
+
+
 # --- a shared sibling held at CI's pin: `align_path_sources` ----------------------------
 
 SOURCED = PYPROJECT + '[tool.uv.sources]\nlake = { path = "../lake", editable = true }\n'

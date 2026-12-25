@@ -35,9 +35,10 @@ session in one used to hit `No module named pytest`, provision by hand, and file
 same friction. A tree that *has* a `.venv` is re-synced on the same path once
 its lock is newer than the venv's last install (`resync_if_stale`), since a merge that
 adds a package is the same `No module named` one step later, and so is one missing the
-tool's own console script (`incomplete_venv`). A run that still cannot get the tool
-stops with `report_unprovisioned` instead of an import error, because project sessions
-run their tests through this and are told never to provision by hand
+tool's own console script (`incomplete_venv`). One on another Python than
+`[python] version` is rebuilt, or the run stops (`moved_pin`). A run that still cannot
+get the tool stops with `report_unprovisioned` instead of an import error, because
+project sessions run their tests through this and are told never to provision by hand
 (`.claude/rules/session-scope.md`). Building the tree's own
 `.venv` at that first run, instead of borrowing the checkout's, is deliberate: a project
 installed editable points its venv at the checkout's `src/`, so a borrowed one would
@@ -69,6 +70,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import harness_config
 import sibling_pins
+import venv_pin
 import worktree_tiers
 
 # The Python toolchain, in the order the ladder reads them.
@@ -157,6 +159,13 @@ def dependency_files(root: Path) -> tuple[Path, ...]:
     return ()
 
 
+def borrowed_venv(root: Path) -> bool:
+    """Whether `root`'s `.venv` is a link to another tree's, which is that tree's to change."""
+    venv = root / ".venv"
+    # `is_junction` is 3.12's; a consumer's runner may be started by an older one.
+    return venv.is_symlink() or bool(getattr(venv, "is_junction", lambda: False)())
+
+
 def stale_dependency(root: Path) -> Path | None:
     """The dependency file changed since `.venv` was last installed from, or None.
 
@@ -169,8 +178,7 @@ def stale_dependency(root: Path) -> Path | None:
     """
     venv = root / ".venv"
     try:
-        # `is_junction` is 3.12's; a consumer's runner may be started by an older one.
-        if venv.is_symlink() or getattr(venv, "is_junction", lambda: False)():
+        if borrowed_venv(root):
             return None
         marks = [
             mark.stat().st_mtime
@@ -730,9 +738,8 @@ def incomplete_venv(root: Path, module: str) -> bool:
     from the script on disk, so no interpreter is spawned; a borrowed venv is the
     checkout's (`stale_dependency`), and a tool that ships no script is not judged.
     """
-    venv = root / ".venv"
     try:
-        if venv.is_symlink() or getattr(venv, "is_junction", lambda: False)():
+        if borrowed_venv(root):
             return False
         if not venv_python(root).is_file() or module not in CONSOLE_SCRIPTS:
             return False
@@ -762,20 +769,78 @@ def report_unprovisioned(root: Path, module: str, script: Path) -> int:
     """
     print(
         f"toolchain: could not give this tree a {module} to run {script.name} with (the "
-        f"lines above say why). Not yours to fix: it is in {FRICTION_FILE.as_posix()} for "
-        "the fix pass. Do not install anything by hand; stop and say so in your report.",
+        f"lines above say why). {NOT_YOURS}",
         file=sys.stderr,
     )
+    _leave_friction(
+        root,
+        f"{script.name}: toolchain.py could not provision this tree's .venv with {module}; "
+        "its stderr says why",
+    )
+    return UNPROVISIONED
+
+
+NOT_YOURS = (
+    f"Not yours to fix: it is in {FRICTION_FILE.as_posix()} for the fix pass. Do not "
+    "install anything by hand; stop and say so in your report."
+)
+
+
+def _leave_friction(root: Path, line: str) -> None:
+    """Append `line` to the tree's friction file. Never raises."""
     try:
         path = root / FRICTION_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(
-                f"- {script.name}: toolchain.py could not provision this tree's .venv with "
-                f"{module}; its stderr says why\n"
-            )
+            handle.write(f"- {line}\n")
     except OSError:
         pass
+
+
+def moved_pin(root: Path, module: str, env: Mapping[str, str]) -> str:
+    """The pinned Python when this run is about to use a `.venv` of `root`'s built on
+    another one, else "".
+
+    `stale_dependency` dates files and never reads the version, so a `[python] version`
+    moved from 3.12 to 3.14 was tested under the existing 3.12 `.venv` and printed as
+    passed (95794d50). Not judged where nothing here may install: CI, a re-run, a
+    container, a borrowed `.venv`, or a run that stays on its own interpreter.
+    """
+    if env.get("CI") or env.get(RERUN_ENV) or in_container() or borrowed_venv(root):
+        return ""
+    uses = runs_tree_venv(root) or not has_module(module) or wants_tree_venv(root, module)
+    return venv_pin.moved(root)[1] if uses else ""
+
+
+def rebuild_on_pin(root: Path, env: Mapping[str, str], run: Runner) -> str:
+    """ "" once `root`'s `.venv` is rebuilt on its pin, else why not (`venv_pin.rebuild`)."""
+    align_path_sources(root, env)
+    return venv_pin.rebuild(
+        root, lambda: "" if provision_python(root, run=run) else "the install did not finish"
+    )
+
+
+def report_off_pin(root: Path, pin: str, script: Path, why: str) -> int:
+    """Say why `script` will not run on the Python the pin left, and answer `UNPROVISIONED`.
+
+    A `.venv` in use is most often this very interpreter's, which another one can rebuild,
+    so that is said and not filed; anything else is the harness's, as in
+    `report_unprovisioned`.
+    """
+    print(f"toolchain: .devkit.toml pins Python {pin}, and {why}", file=sys.stderr)
+    if why.startswith(venv_pin.IN_USE):
+        print(
+            f"toolchain: run {script.name} with the machine's `python`, not the .venv's; if "
+            "that says the same, stop what is running from .venv first.",
+            file=sys.stderr,
+        )
+        return UNPROVISIONED
+    print(f"toolchain: {NOT_YOURS}", file=sys.stderr)
+    _leave_friction(
+        root,
+        f"{script.name}: toolchain.py could not rebuild this tree's .venv on the pinned "
+        "Python; its stderr says why",
+    )
     return UNPROVISIONED
 
 
@@ -794,15 +859,23 @@ def rerun_in_venv(
     `rerun_target`. The re-run's streams are the caller's own, so its status line and
     artifact path reach the terminal exactly as a direct run's would. Outside CI, a run
     that still has no `module` -- provisioning failed, or the re-run's venv lacks it too
-    -- ends here with `report_unprovisioned` rather than on an import error.
+    -- ends here with `report_unprovisioned` rather than on an import error. A `.venv`
+    the project's Python pin has moved past is rebuilt first, or the run stops
+    (`report_off_pin`): a pass on the old Python says nothing about the new one.
     """
     environ = dict(os.environ if env is None else env)
-    target = rerun_target(root, module, environ, run)
+    pin = moved_pin(root, module, environ)
+    if pin and (refused := rebuild_on_pin(root, environ, run)):
+        return report_off_pin(root, pin, script, refused)
+    # Just rebuilt: this interpreter is the old Python, or one that never was the tree's.
+    target = venv_python(root) if pin else rerun_target(root, module, environ, run)
     if target is None:
         if not environ.get("CI") and not has_module(module):
             return report_unprovisioned(root, module, script)
         return None
     why = "is not the tree's .venv" if has_module(module) else f"has no {module}"
+    if pin:
+        why = f"is not the .venv just rebuilt on Python {pin}"
     print(f"toolchain: this interpreter {why}; re-running under {target}", file=sys.stderr)
     environ[RERUN_ENV] = "1"
     done = run([str(target), str(script), *argv], cwd=root, env=environ, check=False)
