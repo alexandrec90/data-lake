@@ -46,8 +46,8 @@ sentence says, follows that prompt and [`.claude/fixer.md`](../fixer.md), tests 
 provisioning included.
 
 **Run an elevated command yourself**, never hand it over: on Windows, one
-`Start-Process pwsh -Verb RunAs -Wait`, which the person approves at the UAC prompt.
-A session nobody is watching gets no UAC answer: `ssh` to a peer and back instead,
-since every PC's SSH login is an administrator's.
+`Start-Process pwsh -Verb RunAs -Wait`, approved at the UAC prompt.
+Unwatched, `ssh` to a peer and back: every PC's SSH login is an
+administrator's. There, use `powershell -ExecutionPolicy Bypass -File`, never `pwsh`.
 
 A fix the owner asks for starts with `checks/<id>.toml` (`.claude/rules/local-e2e.md`).

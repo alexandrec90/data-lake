@@ -59,6 +59,8 @@ line-length = 100
 src = ["src", "tests"]
 
 [tool.ruff.lint]
+# E711, E712: from devkit's templates/core/ruff.toml.tmpl, which says why.
+unfixable = ["E711", "E712"]
 # Correctness and security only. `.claude/rules/engineering.md` is the policy: lint
 # catches the problems a reviewer reads past, and "anything a formatter can decide" is
 # off.
