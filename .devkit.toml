@@ -26,6 +26,12 @@ unit_tests = "tests/"
 max_bytes = 4000
 head_bytes = 2000
 
+# The interpreter the merge workflow's tidy job installs, which reads no
+# `.python-version` and falls back to devkit's own default. `tests/test_runtime_pin.py`
+# holds this, `.python-version` and the workflows to one version.
+[python]
+version = "3.14"
+
 # No DB tier, and unlike most consumers that is not a "not yet" — it is the design.
 # This package owns NO engine and NO migrations: a consumer hands it a session factory
 # through `data_lake.configure()`. The whole suite runs on in-memory SQLite with

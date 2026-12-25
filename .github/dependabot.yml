@@ -24,6 +24,23 @@ updates:
         patterns:
           - "*"
 
+  # The hook revs in `.pre-commit-config.yaml`. One group, by pattern and never by
+  # `update-types`: Dependabot cannot read the `v` a rev starts with as a version, so it
+  # cannot tell a major from a patch, and a hook's major arrives in this group too.
+  - package-ecosystem: pre-commit
+    directory: /
+    schedule:
+      interval: weekly
+    assignees:
+      - alexandrec90
+    ignore:
+      # devkit's rev moves with the adoption, together with the vendored files.
+      - dependency-name: "*devkit*"
+    groups:
+      hooks:
+        patterns:
+          - "*"
+
   - package-ecosystem: uv
     directory: /
     schedule:
