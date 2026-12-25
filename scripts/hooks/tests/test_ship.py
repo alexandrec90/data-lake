@@ -290,6 +290,23 @@ def test_the_lint_gate_uses_the_tree_venv_when_this_interpreter_has_no_ruff(tmp_
     assert ship.lint_python(tmp_path, env={}) == str(venv)
 
 
+@pytest.mark.parametrize("refused", ["", "the install did not finish"])
+def test_the_lint_gate_rebuilds_a_venv_its_pin_moved_past(tmp_path, monkeypatch, capsys, refused):
+    """Before the runner starts under it: Windows cannot replace a `.venv` in use."""
+    venv = ship.toolchain.venv_python(tmp_path)
+    venv.parent.mkdir(parents=True)
+    venv.write_text("", encoding="utf-8")
+    rebuilt = []
+    monkeypatch.setattr(ship.toolchain, "has_module", lambda module: False)
+    monkeypatch.setattr(ship.toolchain, "moved_pin", lambda root, module, env: "3.14")
+    monkeypatch.setattr(
+        ship.toolchain, "rebuild_on_pin", lambda root, env, run: rebuilt.append(root) or refused
+    )
+    assert ship.lint_python(tmp_path, env={}) == str(venv)
+    assert rebuilt == [tmp_path]
+    assert capsys.readouterr().err.endswith(f"{refused}\n" if refused else "")
+
+
 def test_the_lint_gate_keeps_an_interpreter_that_has_ruff(tmp_path, monkeypatch):
     monkeypatch.setattr(ship.toolchain, "has_module", lambda module: True)
     assert ship.lint_python(tmp_path, env={"CI": "1"}) == sys.executable
