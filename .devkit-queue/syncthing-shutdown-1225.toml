@@ -1,0 +1,5 @@
+# The supervisor runs from a copy under %LOCALAPPDATA%\Syncthing, so a merge alone changes
+# nothing. `update` redeploys it where Syncthing is set up and does nothing elsewhere.
+when = "merged"
+on = "every-machine"
+run = "python scripts/archive-sync.py update"

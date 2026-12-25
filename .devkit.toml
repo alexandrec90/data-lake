@@ -74,7 +74,7 @@ name = "archive-sync"
 description = "Register (install) or stop this PC's Syncthing pool scheduled task"
 command = ["{python}", "scripts/archive-sync.py"]
 args = [
-  { name = "command", kind = "choice", choices = ["install", "stop"], required = true },
+  { name = "command", kind = "choice", choices = ["install", "update", "stop"], required = true },
 ]
 
 [[scripts.run]]
