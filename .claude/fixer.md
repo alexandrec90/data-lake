@@ -49,7 +49,8 @@ peer (`ssh <peer>`, then `ssh <this PC's hostname, lower-cased>`: no PC's fleet 
 `~/.ssh/config` lists itself, and every peer's names it that way). That hop can land in
 Windows PowerShell 5, which refuses `&&` and mangles quoting nested through two hops: put
 the commands in a `.ps1` on that PC and run it with
-`powershell -NoProfile -ExecutionPolicy Bypass -File <path>`. A setting or secret another PC already has is copied
+`powershell -NoProfile -ExecutionPolicy Bypass -File <path>`, never `pwsh`, which an SSH
+login may be unable to start. A setting or secret another PC already has is copied
 over SSH, never printed. A step written for "a person" anywhere else -- an install, an
 environment variable, an `rmdir`, a reboot, a disabled job -- is yours to take; the pass
 shows the owner only the four kinds above (`harness_triage.PERSON_ONLY`).
