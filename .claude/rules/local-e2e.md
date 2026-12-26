@@ -64,7 +64,9 @@ of use. The same job runs `scripts/deploy.py`, when origin's default branch has 
 every fire, idle or not, in a detached tree at origin's tip, once per tip, with
 `DEVKIT_DEPLOY=1` and the machine's Python (`deploy_merged.py` in devkit). So the script
 is stdlib-only or hands itself to the project's toolchain, does nothing when what is
-installed is already that tip, and is safe while someone is using the PC. Exit non-zero
+installed is already that tip, and is safe while someone is using the PC. To wait, while a
+session tries its branch say, it exits with the code in `DEVKIT_DEPLOY_LATER` when that is
+set, and is asked again at the next fire: bound that wait in the script. Exit non-zero
 for a failed install; it is retried an hour on, and a red one sends this project's
 fixer, which installs it over SSH as an administrator where it needs one: the job never
 runs merged code elevated.

@@ -42,6 +42,10 @@ that needs this workstation's data goes in `local`. A mark says what kind of tes
 and the tier decides where it runs. When devkit's gateway serves this project's
 dashboard, adopting a devkit release turns the switch on here, in the adoption's own PR.
 
+**Every page's `<title>` names the project**, and a subpage puts its own name first
+("Holdings · D2 Trader"): a tab showing only "Overview" cannot be told from another
+dashboard's. The same vendored test fails while no page's title does.
+
 Raising `budget_ms` relaxes a gate, so the ceiling rule in
 `.claude/rules/engineering.md` applies to it.
 
