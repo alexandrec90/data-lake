@@ -1117,6 +1117,70 @@ def test_hypertables_count_compressed_rows_from_their_batches():
     assert "compress_hyper_2_1581_chunk" in connection.sent[4]
 
 
+class Timescale232(FakeConnection):
+    """TimescaleDB 2.32.3, whose `_timescaledb_catalog.chunk` has neither a chunk's name nor
+    its compressed chunk: `compression_settings` links the two by relation."""
+
+    CHUNK_COLUMNS = frozenset({"id", "relid", "hypertable_id", "status", "osm_chunk"})
+
+    def execute(self, statement):
+        import re
+
+        from sqlalchemy.exc import ProgrammingError
+
+        sql = str(statement)
+        for alias in re.findall(r"_timescaledb_catalog\.chunk (\w+)", sql):
+            for column in re.findall(rf"\b{alias}\.(\w+)", sql):
+                if column not in self.CHUNK_COLUMNS:
+                    self.sent.append(sql)
+                    raise ProgrammingError(
+                        sql, {}, Exception(f"column {alias}.{column} does not exist\nLINE 1: ...")
+                    )
+        return super().execute(statement)
+
+
+def test_hypertables_are_counted_on_timescale_2_32():
+    """ibkr_trader's upgrade from 2.17.2 on 2026-12-26: `column c.schema_name does not
+    exist`, swallowed, and price_bars read as 0 rows and 32 KB."""
+    connection = Timescale232([[(1,)], PRICE_BAR_SIZE, PRICE_BAR_CHUNKS, [], [(6_511_501,)]])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert (bars.rows, bars.bytes) == (6_537_115, 643_710_976)
+    assert "compression_settings" in connection.sent[2]
+
+
+def test_hypertables_whose_chunks_cannot_be_read_keep_timescales_own_numbers(capsys):
+    """The next catalog change costs accuracy, not the whole table, and says so."""
+    from sqlalchemy.exc import ProgrammingError
+
+    class NoChunks(FakeConnection):
+        def execute(self, statement):
+            if "timescaledb_information.chunks" in str(statement):
+                raise ProgrammingError("", {}, Exception("column x does not exist\nLINE 1"))
+            return super().execute(statement)
+
+    connection = NoChunks([[(1,)], PRICE_BAR_SIZE])
+    [bars] = dash._hypertables(FakeEngine(connection)).values()
+    assert bars == dash.Hypertable(699_178, 643_710_976)
+    err = capsys.readouterr().err
+    assert "chunks not read: ProgrammingError: column x does not exist" in err
+    assert "public.price_bars: showing TimescaleDB's estimate" in err
+
+
+def test_refusal_is_the_drivers_first_line():
+    from sqlalchemy.exc import ProgrammingError
+
+    exc = ProgrammingError("SELECT 1", {}, Exception("no such column\nLINE 1: SELECT"))
+    assert dash.refusal(exc) == "ProgrammingError: no such column"
+    assert dash.refusal(ValueError()) == "ValueError: "
+
+
+def test_estimated_rows_say_they_are_shown(capsys):
+    assert dash.estimated_rows("public.t", None) is None
+    assert capsys.readouterr().err == ""
+    assert dash.estimated_rows("public.t", 7.0) == 7
+    assert "public.t: showing TimescaleDB's estimate" in capsys.readouterr().err
+
+
 class LoadedBatches(FakeConnection):
     """Postgres under a load that outlasts the sum's budget for the next `cancels` reads
     of the batches: ibkr_trader's hourly sentiment scoring took it from 1 s to 19 and 25 s
@@ -1336,7 +1400,7 @@ def test_hypertables_without_timescale_are_none():
     assert dash._hypertables(FakeEngine(FakeConnection([[]]))) == {}
 
 
-def test_hypertables_a_database_refuses_are_none():
+def test_hypertables_a_database_refuses_are_none(capsys):
     from sqlalchemy.exc import OperationalError
 
     class Refusing(FakeConnection):
@@ -1344,6 +1408,8 @@ def test_hypertables_a_database_refuses_are_none():
             raise OperationalError(str(statement), {}, Exception("function does not exist"))
 
     assert dash._hypertables(FakeEngine(Refusing([]))) == {}
+    err = capsys.readouterr().err
+    assert "hypertables not read: OperationalError: function does not exist" in err
 
 
 # --- the worker ------------------------------------------------------------------------

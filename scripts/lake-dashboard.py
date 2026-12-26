@@ -425,20 +425,30 @@ class Hypertable:
     chunks: tuple[tuple[str, str], ...] = ()
 
 
+# A chunk's compressed table comes from `compression_settings.compress_relid`. Until
+# ibkr_trader went from TimescaleDB 2.17.2 to 2.32.3 (2026-12-26) it came from the
+# `compressed_chunk_id` of `_timescaledb_catalog.chunk`, a column 2.32 has dropped, along
+# with the chunk's name.
 _CHUNKS = (
     "SELECT ch.hypertable_schema, ch.hypertable_name, ch.primary_dimension, "
     "ch.chunk_schema, ch.chunk_name, s.n_live_tup, k.reltuples, pg_relation_size(k.oid), "
-    "cc.schema_name, cc.table_name "
+    "cn.nspname, ck.relname "
     "FROM timescaledb_information.chunks ch "
     "JOIN pg_namespace ns ON ns.nspname = ch.chunk_schema "
     "JOIN pg_class k ON k.relnamespace = ns.oid AND k.relname = ch.chunk_name "
     "LEFT JOIN pg_stat_user_tables s ON s.relid = k.oid "
-    "JOIN _timescaledb_catalog.chunk c "
-    "ON c.schema_name = ch.chunk_schema AND c.table_name = ch.chunk_name "
-    "LEFT JOIN _timescaledb_catalog.chunk cc ON cc.id = c.compressed_chunk_id "
+    "LEFT JOIN _timescaledb_catalog.compression_settings cs ON cs.relid = k.oid "
+    "LEFT JOIN pg_class ck ON ck.oid = cs.compress_relid "
+    "LEFT JOIN pg_namespace cn ON cn.oid = ck.relnamespace "
     "ORDER BY ch.hypertable_schema, ch.hypertable_name, "
     "ch.range_end DESC NULLS LAST, ch.range_end_integer DESC NULLS LAST"
 )
+
+
+def refusal(exc: BaseException) -> str:
+    """A database error as one line for the log: its class and the driver's first line."""
+    reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()
+    return f"{type(exc).__name__}: {reason[0] if reason else ''}"
 
 
 def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
@@ -449,8 +459,14 @@ def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
     tables. `approximate_row_count` is the fallback only: it reads the counts recorded
     when each chunk was compressed, which recompression leaves stale, and on 2026-12-19
     it gave ibkr_trader's `price_bars` 699,178 rows of 6,537,115.
+
+    The chunks come from TimescaleDB's internal catalog, which an upgrade may change, so
+    a refusal of that read costs only the exact count, and stderr names every refusal:
+    2.32's was swallowed, and `price_bars` read as an empty table.
     """
     from sqlalchemy import text
+
+    chunks: Sequence[Any] | None = None
 
     try:
         with engine.connect() as connection:
@@ -468,14 +484,22 @@ def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
                     "FROM timescaledb_information.hypertables) h"
                 )
             ).all()
-            chunks = connection.execute(text(_CHUNKS)).all()
-    except _database_errors():  # an old TimescaleDB without these: the parents' own sizes
+            try:
+                chunks = connection.execute(text(_CHUNKS)).all()
+            except _database_errors() as exc:
+                print(f"lake-dashboard: chunks not read: {refusal(exc)}", file=sys.stderr)
+    except _database_errors() as exc:  # the parents' own sizes are all there is
+        print(f"lake-dashboard: hypertables not read: {refusal(exc)}", file=sys.stderr)
         return {}
     found: dict[tuple[str, str], Hypertable] = {}
     for schema, name, size, approximate in sizes:
-        own = [row for row in chunks if (row[0], row[1]) == (schema, name)]
+        own = [row for row in chunks or () if (row[0], row[1]) == (schema, name)]
+        if chunks is None:
+            rows = estimated_rows(f"{schema}.{name}", approximate)
+        else:
+            rows = hypertable_rows(engine, own, approximate)
         found[(schema, name)] = Hypertable(
-            hypertable_rows(engine, own, approximate),
+            rows,
             None if size is None else int(size),
             own[0][2] if own else None,
             tuple((row[3], row[4]) for row in own),
@@ -504,10 +528,16 @@ def hypertable_rows(engine: Any, chunks: Sequence[Sequence[Any]], approximate: A
     label = ".".join(str(part) for part in chunks[0][:2]) if chunks else "a hypertable"
     packed = packed_rows(engine, chunks, label)
     if packed is None or None in heaps:
-        if approximate is not None:
-            print(f"lake-dashboard: {label}: showing TimescaleDB's estimate", file=sys.stderr)
-        return None if approximate is None else int(approximate)
+        return estimated_rows(label, approximate)
     return packed + sum(h for h in heaps if h is not None)
+
+
+def estimated_rows(label: str, approximate: Any) -> int | None:
+    """TimescaleDB's own estimate of a hypertable's rows, and stderr says it is shown."""
+    if approximate is None:
+        return None
+    print(f"lake-dashboard: {label}: showing TimescaleDB's estimate", file=sys.stderr)
+    return int(approximate)
 
 
 def packed_rows(engine: Any, chunks: Sequence[Sequence[Any]], label: str) -> int | None:
@@ -581,10 +611,9 @@ def compressed_rows(
                 connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
                 total = connection.execute(select(func.sum(packed.c.n))).scalar()
         except _database_errors() as exc:  # too slow or refused: try again
-            reason = str(getattr(exc, "orig", None) or exc).strip().splitlines()[0]
             print(
                 f"{what} not counted after {_clock() - started:.1f} s, try {attempt} of "
-                f"{ROWS_TRIES}: {type(exc).__name__}: {reason}",
+                f"{ROWS_TRIES}: {refusal(exc)}",
                 file=sys.stderr,
             )
             continue
