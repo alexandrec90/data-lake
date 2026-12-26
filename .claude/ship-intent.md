@@ -82,6 +82,10 @@ again, add a new file**. A malformed file becomes an agent task saying so.
 for a session with no memory of this one: what to do, in which files, and what finished
 looks like. Leave out how to test or ship it: that session's own prompt says. **A session with no code change still commits that one file.**
 
+**So is work that would disturb whoever is at the PC or the TV.** Never hold it "until you
+tell me you're done": do what shows nothing, and queue the rest as an `agent` task with
+`on` naming that PC. Its session is told how to wait until nobody is there.
+
 Only what truly needs the human, a payment or a login, reaches them, and only through a
 task the agent attempts first. Your report may say what you queued; it may not leave
 anyone a job.

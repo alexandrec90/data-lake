@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.164",
+  "devkit_tag": "v0.11.165",
   "files": {
     ".claude/engineering-evidence.md": "c158ff0ab583ac1c88b064a6bc89d221f06631380f840e6a4bcc6427d3864d4a",
     ".claude/fixer.md": "15720984d42524fc53b744ca31644ac7d3360f7d8591fa9df12458494eb78056",
@@ -9,7 +9,7 @@
     ".claude/rules/engineering.md": "9643efb986774e046c86834782613e4aca05bfc926ee7e21b9ccfff63b729159",
     ".claude/rules/local-e2e.md": "c534c2cc92f658d773d531f043da902dd5569111a257684550a57ec877b65f72",
     ".claude/rules/session-scope.md": "44a3e0686c5a6cd8280d6533a7853347ad22fba69d8e08a140908980c9404d91",
-    ".claude/ship-intent.md": "a7901d3bf66c722dab2a565c348039203d0004eb6531ef782f727a3a5077016a",
+    ".claude/ship-intent.md": "291ba640117c2dcd61fb53b87ad73ea0364688b916e00d598b04e634b2b3108b",
     ".claude/skills/create-dashboard/SKILL.md": "7f9718ea8c822597fe610fdbc6cbf636c5ce0a1d835b006c2d44a6a7eb00f56b",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
     ".claude/skills/land/SKILL.md": "06556408fe21e8a38bb643bbca466a231daba5d694f1966259b986b244403a21",
