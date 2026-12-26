@@ -1,0 +1,29 @@
+# An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
+#
+# PR #214 promised that Syncthing no longer holds up a shutdown: its supervisor is told
+# first, asks it to exit, and ends it after 3 s if it has not. QA on 2026-12-25 found that
+# version installed and running, but no shutdown had happened since. This counts the owner's
+# own shutdowns since the deployed archive-sync.py last changed. The System log on this PC
+# keeps a day or two, which the half-hourly health run after the next boot falls well inside.
+
+request = "Shutting down or restarting the PC stops on a nameless program that won't close, and I have to click through it."
+symptom = "On shutting down DESKTOP-ML5F3PJ (2026-12-25 00:58), Windows stopped on a nameless program; the System log named syncthing.exe as delaying system shutdown after 5000 ms."
+asked = "2026-12-25"
+on = "DESKTOP-ML5F3PJ"
+# Nothing to judge until the owner next shuts down or restarts this PC.
+case = "shutdowns"
+
+run = [
+  '"{python}" "{checkout}\checks\syncthing_shutdown.py" "{home}\AppData\Local\Syncthing"',
+]
+
+[measure.shutdowns]
+min = 1
+
+# No shutdown Windows says syncthing.exe held up.
+[measure.syncthing_delays]
+max = 0
+
+# And none in which the supervisor's own log does not show Syncthing gone within 5 s.
+[measure.not_ended_in_time]
+max = 0
