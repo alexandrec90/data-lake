@@ -457,7 +457,17 @@ FROZEN = re.compile(r"\buv\s+(?:sync|run)\b[^\n]*\s--frozen\b|^\s*UV_FROZEN\s*:"
 
 
 def _frozen_lines(text: str) -> list[str]:
-    return [line.strip() for line in _code_lines(text) if FROZEN.search(line)]
+    """Lines that trust the lock, bar a sync that also installs no local package.
+
+    That one is the vendored tidy job's: it wants the formatters alone, in a checkout
+    whose path dependencies are absent, where `--locked` cannot resolve. It leaves the
+    project itself uninstalled, so no gate can pass its tests off it.
+    """
+    return [
+        line.strip()
+        for line in _code_lines(text)
+        if FROZEN.search(line) and "--no-install-local" not in line.split()
+    ]
 
 
 def test_ci_checks_the_lock_rather_than_trusting_it():
@@ -490,6 +500,7 @@ def test_the_frozen_scan_reads_commands_not_prose():
         "        run: uv sync --frozen --all-extras\n"
         "    env:\n      UV_FROZEN: 1\n"
         "      - run: uv export --frozen > req.txt\n"
+        "        run: uv sync --frozen --no-install-local --all-groups\n"
     )
     assert _frozen_lines(text) == [
         "- run: uv run --frozen pytest",
