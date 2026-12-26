@@ -1084,7 +1084,9 @@ def page(
     title: str, body: str, crumbs: Sequence[tuple[str, str]] = (), *, refresh: bool = False
 ) -> str:
     """A whole page; `refresh` reloads it every `REFRESH_SECONDS`, for one still waiting on
-    the worker."""
+    the worker. The browser tab names the site after the page's own title, so a table's tab
+    can be told from another dashboard's."""
+    lead = "" if title == "Data lake" else f"{e(title)} \N{MIDDLE DOT} "
     trail = " / ".join(
         ['<a href="/">lake</a>'] + [f'<a href="{e(href)}">{e(text)}</a>' for text, href in crumbs]
     )
@@ -1092,7 +1094,7 @@ def page(
     return (
         "<!doctype html><html><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width, initial-scale=1">'
-        f"{reload}<title>{e(title)}</title><style>{STYLE}</style></head>"
+        f"{reload}<title>{lead}Data lake</title><style>{STYLE}</style></head>"
         f"<body><nav>{trail}</nav><h1>{e(title)}</h1>{body}</body></html>"
     )
 

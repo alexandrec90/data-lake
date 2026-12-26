@@ -428,12 +428,16 @@ def test_error_block_names_the_extras_for_a_missing_module():
 def test_page_escapes_its_title_and_links_each_crumb():
     html_ = dash.page("a <b>", "<p>body</p>", [("x&y", "/db/x&y"), ("t", "/db/x/t")])
     assert html_.startswith("<!doctype html>")
-    assert "<title>a &lt;b&gt;</title>" in html_ and "<h1>a &lt;b&gt;</h1>" in html_
+    assert "<title>a &lt;b&gt; · Data lake</title>" in html_ and "<h1>a &lt;b&gt;</h1>" in html_
     assert (
         '<nav><a href="/">lake</a> / <a href="/db/x&amp;y">x&amp;y</a>'
         ' / <a href="/db/x/t">t</a></nav>' in html_
     )
     assert html_.endswith("<p>body</p></body></html>")
+
+
+def test_the_front_pages_tab_names_the_lake_once():
+    assert "<title>Data lake</title>" in dash.page("Data lake", "")
 
 
 def test_page_with_no_crumbs_links_only_the_lake():
@@ -488,7 +492,7 @@ def test_preview_table_refuses_what_the_database_did_not_list(tmp_path, schema, 
 def test_render_database_shows_its_tables_sorted(tmp_path):
     db = dash.Database("apt-finder", sqlite_db(tmp_path / "app.db"))
     body = dash.render_database(db, surveyed(dash.Sources(databases=[db])))
-    assert "<title>apt-finder</title>" in body
+    assert "<title>apt-finder · Data lake</title>" in body
     assert "1 tables" in body
     assert '<a href="/db/apt-finder/main/listings">listings</a>' in body
     assert "<th>size</th><th>updated</th>" in body and "surveyed " in body
