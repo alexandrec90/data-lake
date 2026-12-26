@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.server
 import importlib.util
+import subprocess
 import sys
 import threading
 import time
@@ -30,6 +31,12 @@ ON_WITH_FRONTEND = cfg.from_dict(
 def test_this_repo_keeps_its_dashboard_tests():
     """The gate: `[dashboard] enabled` here means both kinds exist in this suite."""
     problems = dt.missing(REPO_ROOT, cfg.load(REPO_ROOT))
+    assert not problems, "\n".join(problems)
+
+
+def test_this_repos_dashboard_names_the_project_in_its_tab_title():
+    """The gate: `[dashboard] enabled` here means a page titled with the project's name."""
+    problems = dt.untitled(REPO_ROOT, cfg.load(REPO_ROOT))
     assert not problems, "\n".join(problems)
 
 
@@ -136,6 +143,60 @@ def test_a_frontend_spec_counts_only_where_the_frontend_is_on(tmp_path):
 def test_a_spec_is_named_like_one(tmp_path):
     _write(tmp_path, "web/src/notes.ts", "// nothing\nconst tag = '@dashboard-e2e'\n")
     assert dt.found(tmp_path, ON_WITH_FRONTEND)[dt.E2E] == []
+
+
+# --- the tab title ------------------------------------------------------------------------
+
+D2 = cfg.from_dict({"dashboard": {"enabled": True}, "project": {"env_prefix": "D2_TRADER"}})
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("web/base.html", "<title>{% block title %}D2 Trader{% endblock %}</title>"),
+        ("web/page.py", 'f"<title>{e(title)} | d2-trader</title>"'),
+        ("web/index.html", '<title data-x="1">\n  D2 Trader\n</title>'),
+    ],
+)
+def test_a_title_naming_the_project_owes_nothing(repo, name, text):
+    _write(repo, name, text)
+    assert dt.untitled(repo, D2) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("web/index.html", "<title>Dashboard</title><h1>D2 Trader</h1>"),
+        ("web/index.html", "<title></title>"),
+        ("web/notes.md", "<title>D2 Trader</title>"),
+        ("tests/test_page.py", '"<title>D2 Trader</title>"'),
+        ("web/page.spec.ts", '"<title>D2 Trader</title>"'),
+        ("scripts/hooks/x.py", '"<title>D2 Trader</title>"'),
+        ("ignored/index.html", "<title>D2 Trader</title>"),
+    ],
+)
+def test_a_title_elsewhere_or_without_the_name_is_owed(repo, name, text):
+    _write(repo, ".gitignore", "ignored/\n")
+    _write(repo, name, text)
+    (problem,) = dt.untitled(repo, D2)
+    assert problem.startswith("no page title names this project") and "D2_TRADER" in problem
+
+
+def test_a_title_names_a_project_whatever_its_case_and_punctuation():
+    assert dt.names("Holdings · D2 Trader", "D2_TRADER")
+    assert not dt.names("Trader", "D2_TRADER") and not dt.names("", "D2_TRADER")
+
+
+def test_no_dashboard_owes_no_title_and_an_unlisted_repo_says_so(tmp_path, monkeypatch):
+    assert dt.untitled(tmp_path, cfg.Config()) == []
+    monkeypatch.setattr(dt, "_own_files", lambda _root: None)
+    assert dt.untitled(tmp_path, D2)[0].startswith("no page title was read: git could not list")
 
 
 # --- timing -----------------------------------------------------------------------------

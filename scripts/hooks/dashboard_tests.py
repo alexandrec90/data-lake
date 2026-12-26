@@ -5,7 +5,7 @@
 beforehand by a worker -- a scheduled job, a collector, a background thread of the server
 -- and the request path hands over what that worker last wrote. A request that computes
 is a page that loads forever the day its data grows, and nothing in a unit suite notices.
-`.claude/rules/dashboards.md` is the rule; this module is its two checkable halves.
+`.claude/rules/dashboards.md` is the rule; this module is its checkable parts.
 
 **The structural half** (`missing`): a project whose `.devkit.toml` says
 `[dashboard] enabled = true` holds at least one test of each `KINDS` in its own suite --
@@ -14,6 +14,11 @@ same in `pytestmark`) under `[paths] tests`, or the tag (`@dashboard-e2e`,
 `@dashboard-perf`) in a `*.spec.*` / `*.test.*` file under `[frontend] dir`. The vendored
 `test_dashboard_tests.py` asserts it in every project. devkit's adoption of a release
 turns the switch on in every project whose dashboard devkit's gateway serves.
+
+**The tab title** (`untitled`): the same project's source holds a page whose title names
+the project, so its browser tab can be told from the other dashboards'. The name is
+`[project] env_prefix`, compared without case or punctuation. It reads source, so it sees
+that such a page exists, not what every page is titled.
 
 **The timing half**, for those perf tests to share: `budget_seconds` is
 `[dashboard] budget_ms`, the most one request to an awake dashboard may take, and
@@ -42,6 +47,7 @@ from __future__ import annotations
 import ast
 import http.client
 import re
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -64,6 +70,14 @@ TAG = re.compile(r"@dashboard-(e2e|perf)\b")
 SPEC = re.compile(r"\.(spec|test)\.[cm]?[jt]sx?$")
 # Directories no project's own tests live in.
 SKIP_DIRS = frozenset({"node_modules", ".venv", ".git", "dist", "build", "__pycache__"})
+
+# A page's title as its source spells it, template tags and f-string fields included, and
+# the files a page is written in.
+TITLE = re.compile(r"<title[^>]*>(.{0,300}?)</title>", re.IGNORECASE | re.DOTALL)
+PAGE = re.compile(r"\.(html?|j2|jinja2?|py|[cm]?[jt]sx?|vue|svelte|astro)$")
+# Vendored from devkit, so no title in it is this project's.
+HARNESS = "scripts/hooks/"
+NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # How many requests `too_slow` times: one is a cold cache, and a budget judged on the
 # warm ones alone hides the request a person actually waits for.
@@ -161,6 +175,57 @@ def _places(kind: str, cfg: harness_config.Config) -> str:
     return places
 
 
+# --- the tab title ----------------------------------------------------------------------
+
+
+def names(title: str, project: str) -> bool:
+    """Whether `title` holds the project's name, whatever its case and punctuation."""
+
+    def plain(text: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", text.lower())
+
+    return plain(project) in plain(title)
+
+
+def _own_files(root: Path) -> list[str] | None:
+    """The repo's own files, relative to `root`: tracked, or new and not ignored, so a data
+    folder is never walked. None when git could not say."""
+    try:
+        done = subprocess.run(
+            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            cwd=root,
+            capture_output=True,
+            check=False,
+            creationflags=NO_WINDOW,
+        )
+    except OSError:
+        return None
+    if done.returncode != 0:
+        return None
+    return [name for name in done.stdout.decode("utf-8", errors="replace").split("\0") if name]
+
+
+def untitled(root: Path, cfg: harness_config.Config) -> list[str]:
+    """One line when this project serves a dashboard and no page in its source has a title
+    naming the project, else empty. A test's own page is not one it serves."""
+    if not cfg.dashboard.enabled:
+        return []
+    files = _own_files(root)
+    if files is None:
+        return [f"no page title was read: git could not list the files of {root}"]
+    tests = cfg.tests_dir.rstrip("/") + "/"
+    for name in files:
+        if name.startswith((tests, HARNESS)) or SPEC.search(name) or not PAGE.search(name):
+            continue
+        if any(names(title, cfg.env_prefix) for title in TITLE.findall(_read(root / name))):
+            return []
+    return [
+        f"no page title names this project: give the dashboard's `<title>` the name "
+        f'"{cfg.env_prefix}" ([project] env_prefix in .devkit.toml; case and punctuation are '
+        "free), or its browser tab cannot be told from another dashboard's"
+    ]
+
+
 # --- the timing half ------------------------------------------------------------------
 
 
@@ -231,7 +296,8 @@ def main(argv: list[str] | None = None, root: Path = REPO_ROOT) -> int:
         budget = budget_seconds(root)
         problems = [said for url in urls if (said := too_slow(url, budget))]
     else:
-        problems = missing(root, harness_config.load(root))
+        cfg = harness_config.load(root)
+        problems = missing(root, cfg) + untitled(root, cfg)
     for line in problems:
         print(line)
     if not problems:

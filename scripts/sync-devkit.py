@@ -259,6 +259,7 @@ FRONTEND_GATE: str = _lists.FRONTEND_GATE
 DEFAULT_FRONTEND_SRC: str = _lists.DEFAULT_FRONTEND_SRC
 # `getattr`, because the list a consumer's first pull loads may predate the gate; the
 # spelling is the gate's `.devkit.toml` table either way.
+FRONTEND_ROOT_GATE: str = getattr(_lists, "FRONTEND_ROOT_GATE", "frontend-root")
 DESKTOP_GATE: str = getattr(_lists, "DESKTOP_GATE", "desktop")
 NOTIFY_GATE: str = getattr(_lists, "NOTIFY_GATE", "notify")
 NOTIFY_TESTS_GATE: str = getattr(_lists, "NOTIFY_TESTS_GATE", "notify-tests")
@@ -267,6 +268,7 @@ GATED_MANIFEST: dict[str, tuple[str, ...]] = _lists.GATED_MANIFEST
 # The sender's is devkit's own `[paths] app`.
 DEFAULT_GATE_PREFIX: dict[str, str] = {
     FRONTEND_GATE: DEFAULT_FRONTEND_SRC,
+    FRONTEND_ROOT_GATE: "",
     DESKTOP_GATE: "",
     NOTIFY_GATE: "scripts/",
     NOTIFY_TESTS_GATE: "",
@@ -322,6 +324,7 @@ def gate_prefixes(root: Path) -> dict[str, str]:
     prefixes: dict[str, str] = {}
     if src := frontend_src(root):
         prefixes[FRONTEND_GATE] = src
+        prefixes[FRONTEND_ROOT_GATE] = DEFAULT_GATE_PREFIX[FRONTEND_ROOT_GATE]
     if desktop_on(root):
         prefixes[DESKTOP_GATE] = DEFAULT_GATE_PREFIX[DESKTOP_GATE]
     if app := notify_app(root):

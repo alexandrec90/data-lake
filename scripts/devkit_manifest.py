@@ -384,6 +384,8 @@ RETIRED_PATHS: tuple[str, ...] = (
 # for most consumers and absent from every MANIFEST entry.
 FRONTEND_GATE = "frontend"
 DEFAULT_FRONTEND_SRC = "frontend/src/"
+# On with the frontend tier too, for its files named from the repo root on both sides.
+FRONTEND_ROOT_GATE = "frontend-root"
 # The `[desktop]` tier's gate. Its entries are named from the repo root on both sides,
 # so the prefix is empty and `source_map` never needs a translation for them.
 DESKTOP_GATE = "desktop"
@@ -401,6 +403,9 @@ GATED_MANIFEST: dict[str, tuple[str, ...]] = {
     # contract (`tests/test_worktree_port.py`), so it drops into any Vite project, and
     # held equal to `scripts/hooks/worktree_tiers.py` by the same test.
     "frontend": ("worktreePort.ts", "worktreePort.test.ts"),
+    # How a session puts what it changed on screen, in place of starting a dev server
+    # (`app_views.py`). Meaningless where there is no frontend to show.
+    "frontend-root": (".claude/skills/show/SKILL.md",),
     # How a desktop app is linted, tested, packed and published -- the one copy of that
     # recipe every desktop project shares, so a fix to the release reaches all of them on
     # their next `--pull` rather than staying in whichever template rendered them.

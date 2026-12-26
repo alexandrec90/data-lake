@@ -283,7 +283,9 @@ def test_the_real_gated_manifest_is_a_literal_the_scanner_can_read(tmp_path):
     write(tmp_path, "DEVKIT_VERSION", "abc\n")
     copy_real_lists(tmp_path)
     write(tmp_path, ".devkit.toml", ON)
-    assert "frontend/src/worktreePort.ts" in sc.vendored_paths(tmp_path)
+    found = sc.vendored_paths(tmp_path)
+    assert "frontend/src/worktreePort.ts" in found
+    assert ".claude/skills/show/SKILL.md" in found, "named from the root, not from `src`"
 
 
 def test_vendored_paths_survive_a_script_that_does_not_parse(tmp_path):
