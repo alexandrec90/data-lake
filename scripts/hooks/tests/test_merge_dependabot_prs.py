@@ -1301,6 +1301,19 @@ def test_every_gate_completion_gets_a_run_of_its_own():
     assert "group: dependabot-automerge-${{ github.event.workflow_run.head_sha" in text
 
 
+def test_tidy_installs_without_a_sibling_checkout():
+    """bfe91285: ibkr_trader's `../data-lake` is a path dependency, and this job checks out
+    the project alone, so a plain `uv sync` died reading its metadata after every merge and
+    `main` was gated untidied. Taken from the lock with no local package, nothing on disk
+    outside the checkout is read. `UV_NO_SYNC` keeps `uv run`, a hook's own included, from
+    resolving again and dying there instead."""
+    job = _job("tidy")
+    [sync] = [line for line in job.splitlines() if "run: uv sync" in line]
+    assert {"--frozen", "--no-install-local", "--all-extras", "--all-groups"} <= set(sync.split())
+    step = job.split("- name: Format, reconcile and mirror", 1)[1].split("- name:", 1)[0]
+    assert 'UV_NO_SYNC: "1"' in step
+
+
 def test_the_gate_starts_even_when_tidying_failed():
     assert "if: always()" in _job("tidy").split("Start the gate", 1)[1]
 

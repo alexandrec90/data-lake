@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.167",
+  "devkit_tag": "v0.11.168",
   "files": {
     ".claude/engineering-evidence.md": "c158ff0ab583ac1c88b064a6bc89d221f06631380f840e6a4bcc6427d3864d4a",
     ".claude/fixer.md": "15720984d42524fc53b744ca31644ac7d3360f7d8591fa9df12458494eb78056",
@@ -13,7 +13,7 @@
     ".claude/skills/create-dashboard/SKILL.md": "7f9718ea8c822597fe610fdbc6cbf636c5ce0a1d835b006c2d44a6a7eb00f56b",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
     ".claude/skills/land/SKILL.md": "06556408fe21e8a38bb643bbca466a231daba5d694f1966259b986b244403a21",
-    ".github/workflows/dependabot-automerge.yml": "1782e8effd815ab874839d4d37958e9ebd5e1b69bccd55b80bee02836cfa69da",
+    ".github/workflows/dependabot-automerge.yml": "3a8bb1e3398be72e68cdb64723c6e58fb268dccdd4cfee4af07ff6921ceb18bc",
     ".github/workflows/scheduled-failure-issue.yml": "6edc92ce928331be15258d8eba23db31f86a34be1a67cc2c3f9c4e0ea483fa94",
     "scripts/devkit_manifest.py": "202918a3dfd8d19fd8b5c76d4a9e25860062dce650d1d0614cda39d458d5d481",
     "scripts/green-ref.py": "20925bd54853ad113f206c1d5984d9c38f752ed768b65ae8a19612c1f65793a3",
@@ -39,7 +39,7 @@
     "scripts/hooks/structure_check.py": "63f42451f52f5ad24a0690d1cc76790c62aab811b30a595030cfd7d380c349d3",
     "scripts/hooks/structure_scan.py": "0f3f2dcc8a8f2d6c2659d93fafb97395e4e563f660e404187c1f2b4741831b40",
     "scripts/hooks/tests/conftest.py": "8318bc9f7d269703d3af20ecb4b495b8d947c03d3185dc3c9285bd7d9af5fd48",
-    "scripts/hooks/tests/test_ci_workflow_contract.py": "1d60d8558bdb5f211444d7bd579cd4f902347f51bfc8ce473f24dd33db86d506",
+    "scripts/hooks/tests/test_ci_workflow_contract.py": "8cb0c4f13c55f471bf59573e15f39291ac168fcf91c6e2d0415bb76e6a59bdbb",
     "scripts/hooks/tests/test_code_text.py": "89e0c5d378e12fd8da9a11c8dd6611634b872eb2945ebb18bba30c286bad5db5",
     "scripts/hooks/tests/test_codex_hook_adapter.py": "81366fe9e5d9fdb8bf646bd2d159bb1bcd7e2d5b8545e1cd8ac0789a82ab27b4",
     "scripts/hooks/tests/test_codex_session_start.py": "07ae427307859e4e583ccacdfb78afdca8148e3872d0f2afa93a38d7b321ead0",
@@ -58,7 +58,7 @@
     "scripts/hooks/tests/test_land_check.py": "d1da119cf173e365fd2cfeab267c9aaa893630ab06a9fe476149a2211a8f42e6",
     "scripts/hooks/tests/test_lint_fix.py": "deb89c25df49464aacf13e128ca82e01e1f0aa50fa50d46eb186caf7e0343ae9",
     "scripts/hooks/tests/test_log_wrap.py": "963899d023021511760ab8fbf2903aea083a03c1b3f45c8de88ade95578a33a8",
-    "scripts/hooks/tests/test_merge_dependabot_prs.py": "6b1a463ebbe79d6369a2f63520fcb8da3d45b98427ad2afe72c930b834073816",
+    "scripts/hooks/tests/test_merge_dependabot_prs.py": "ccb4877dfd3f5bddc8d031260f476a1058deda36c4aedab3941c5d435b964299",
     "scripts/hooks/tests/test_project_dependabot.py": "eb52c4c8e1a3f5faed1491f7e6607ca6cd3eae06c5c6fc9eea3703160e8ac4a1",
     "scripts/hooks/tests/test_project_settings.py": "0cb3ba7d02be8dcd14f5cd901d0b02f4779fb10f5c9c65d3ca5d3fcf460c66b7",
     "scripts/hooks/tests/test_repo_contract.py": "f0357ba8244b82728d5f6c71f92b812f75d4253531b5f274273b706381ecb1a9",

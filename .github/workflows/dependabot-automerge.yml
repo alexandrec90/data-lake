@@ -229,11 +229,17 @@ jobs:
           python-version: ${{ needs.sweep.outputs.python }}
       - name: Install uv
         run: pip install uv
-      - name: Sync the project from uv.lock
-        run: uv sync --all-extras --all-groups
+      # The locked tools and no local package: a project may depend on a sibling checkout by
+      # path, which this job has no key to fetch, and formatting imports neither. So the
+      # lock is taken as it is (resolving reads the sibling too); the gate started below
+      # is what checks it.
+      - name: Install the locked tools
+        run: uv sync --frozen --no-install-local --all-extras --all-groups
       - name: Format, reconcile and mirror
         env:
           TIDY_BRANCH: ${{ needs.sweep.outputs.branch }}
+          # For `uv run` here and in any hook: syncing again would want the sibling.
+          UV_NO_SYNC: "1"
         run: uv run python scripts/tidy-main.py
       - name: Start the gate on the tip
         # Whatever tidying managed: an untidy tip with a verdict beats a tip with none.
