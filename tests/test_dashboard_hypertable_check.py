@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import tomllib
 from datetime import UTC, datetime
+from email.message import Message
 from pathlib import Path
+from urllib.error import HTTPError
 
 import pytest
 
@@ -38,6 +41,43 @@ def test_the_runner_waits_longer_than_the_check_waits_for_a_survey():
     toml = tomllib.loads(_PATH.with_name("dashboard-hypertable.toml").read_text("utf-8"))
     budget = toml.get("timeout", ACCEPTANCE_DEFAULT_TIMEOUT_S)
     assert budget >= dh.WAIT_S + 120  # the database reads after the wait need time too
+
+
+def _served(monkeypatch, answers):
+    """Stand in for the gateway: each read takes the next of `answers`; the requests made."""
+    asked = []
+
+    def urlopen(request, timeout):
+        asked.append(request)
+        answer = answers.pop(0) if len(answers) > 1 else answers[0]
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(answer.encode("utf-8"))
+
+    clock = iter(range(0, 10_000, 10))
+    monkeypatch.setattr(dh.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(dh.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(dh.time, "monotonic", lambda: next(clock))
+    return asked
+
+
+def _starting() -> HTTPError:
+    return HTTPError(dh.DASHBOARD, 503, "Service Unavailable", Message(), None)
+
+
+def test_a_dashboard_still_waking_is_asked_again(monkeypatch):
+    # 2026-12-27: a wake took 31.3 s, and the read gave up at 30 s without measuring.
+    asked = _served(monkeypatch, [_starting(), TimeoutError("timed out"), "surveying", PAGE])
+    assert dh.read_page(dh.DASHBOARD, dh.WAIT_S)[1] == "699,178"
+    assert len(asked) == 4
+    # What makes devkit's gateway answer at once rather than hold the request for the wake.
+    assert asked[0].get_header("Accept") == "text/html"
+
+
+def test_a_dashboard_that_never_comes_up_ends_the_check_saying_why(monkeypatch):
+    _served(monkeypatch, [_starting()])
+    with pytest.raises(SystemExit, match="after 600 s: HTTP Error 503"):
+        dh.read_page(dh.DASHBOARD, dh.WAIT_S)
 
 
 def test_the_tables_row_is_read_from_the_page():
