@@ -936,6 +936,21 @@ def test_estimate_rows_survives_lost_statistics(live, reltuples, heap, want):
 
 
 @pytest.mark.parametrize(
+    ("live", "reltuples", "want"),
+    [
+        (11_511, 26_592_012.0, 26_592_012),  # ibkr_trader's social_posts, 2026-12-27
+        (900, 500.0, 900),  # grew past its last ANALYZE since the statistics were lost
+        (42, -1.0, 42),  # never analyzed at all: the count is all there is
+        (0, 1234.0, 1234),
+    ],
+)
+def test_a_count_restarted_after_lost_statistics_is_only_a_floor(live, reltuples, want):
+    """With no ANALYZE or VACUUM on record, `n_live_tup` counts only the rows written
+    since the statistics were lost."""
+    assert dash.estimate_rows(live, reltuples, 8192, counted=False) == want
+
+
+@pytest.mark.parametrize(
     ("schema", "shown"),
     [
         ("public", True),
@@ -1066,13 +1081,34 @@ class FakeEngine:
 
 def test_postgres_sizes_estimate_rows_and_total_each_table():
     connection = FakeConnection(
-        [[("public", "orders", 0, -1.0, 16384, 0), ("public", "posts", 0, 500.0, 90000, 8192)]]
+        [
+            [
+                ("public", "orders", 0, -1.0, 16384, 0, False),
+                ("public", "posts", 0, 500.0, 90000, 8192, False),
+                ("public", "trimmed", 40, 500.0, 90000, 8192, True),
+            ]
+        ]
     )
     assert dash._postgres_sizes(connection) == {
         ("public", "orders"): (0, 16384),
         ("public", "posts"): (500, 90000),
+        ("public", "trimmed"): (40, 90000),
     }
     assert "pg_total_relation_size" in connection.sent[0]
+
+
+def test_a_big_table_whose_statistics_were_lost_is_not_scanned_for_its_date(tmp_path):
+    """2026-12-27: a restart lost ibkr_trader's statistics, `social_posts` read as 11,511
+    rows, and every survey scanned its 10 GB for `max(fetched_at)` until the 5 s bound
+    cancelled it, starving the database's other clients. Its `created_at` is indexed."""
+    from sqlalchemy import inspect
+
+    connection = FakeConnection(
+        [[("public", "social_posts", 11_511, 26_592_012.0, 13 * 1024**3, 10 * 1024**3, False)]]
+    )
+    rows, _ = dash._postgres_sizes(connection)[("public", "social_posts")]
+    inspector = inspect(dash.open_engine(stamped_db(tmp_path / "app.db")))
+    assert dash.updated_column(inspector, "main", "posts", rows)[0] == "created_at"
 
 
 INTERNAL = "_timescaledb_internal"
