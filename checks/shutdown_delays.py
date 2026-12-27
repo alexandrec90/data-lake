@@ -24,11 +24,16 @@ WINDOW_S = 120
 
 # Get-WinEvent fails when nothing matches, the usual case: the System log here keeps only
 # hours, so that is "no events", and the catch keeps the exit code for a real failure.
+# Windows calls the delay's provider plain `winsrvext`, or by its full name: a filter on the
+# full one alone passed over syncthing.exe holding up the shutdown of 2026-12-25.
 QUERY = (
-    "try { $e = @(Get-WinEvent -FilterHashtable @{LogName='System';Id=1074,100} -ErrorAction Stop) } "
+    "try { $e = @(Get-WinEvent -ErrorAction Stop -FilterHashtable "
+    "@{LogName='System';Id=1074,100,101},"
+    "@{LogName='Application';ProviderName='Microsoft-Windows-Winsrv';Id=10001,10002}) } "
     "catch [System.Exception] { if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*') "
     "{ $e = @() } else { throw } }; "
-    "@($e | Where-Object { $_.ProviderName -in 'User32','Microsoft-Windows-winsrvext' } | "
+    "@($e | Where-Object { $_.ProviderName -in 'User32','winsrvext',"
+    "'Microsoft-Windows-winsrvext','Microsoft-Windows-Winsrv' } | "
     "ForEach-Object { [pscustomobject]@{ t = $_.TimeCreated.ToUniversalTime().ToString('o'); "
     "provider = $_.ProviderName; id = $_.Id; message = $_.Message } }) | ConvertTo-Json -Compress"
 )
@@ -49,7 +54,7 @@ def count(events: list[dict], since: datetime) -> tuple[int, int]:
             continue
         if event["provider"] == "User32" and event["id"] == 1074:
             starts.append(when)
-        elif event["id"] == 100 and "weed.exe" in (event.get("message") or "").lower():
+        elif event["id"] in (100, 101) and "weed.exe" in (event.get("message") or "").lower():
             weed.append(when)
     delayed = sum(any(0 <= (w - s).total_seconds() <= WINDOW_S for w in weed) for s in starts)
     return len(starts), delayed

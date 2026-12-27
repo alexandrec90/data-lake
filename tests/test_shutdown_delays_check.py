@@ -46,5 +46,17 @@ def test_a_weed_delay_outside_the_window_belongs_to_no_shutdown():
     assert sd.count(events, SINCE) == (1, 0)
 
 
+def test_the_delays_are_read_under_the_name_windows_gives_their_provider():
+    """Plain `winsrvext` on the owner's PC: only the full name was let through, so no delay
+    was ever seen."""
+    assert "'winsrvext'" in sd.QUERY
+    assert "Id=1074,100,101" in sd.QUERY
+
+
+def test_a_longer_delay_counts_too():
+    held = _delay("2026-12-17T23:19:57+00:00", WEED.replace("5000", "10016")) | {"id": 101}
+    assert sd.count([_shutdown("2026-12-17T23:19:45+00:00"), held], SINCE) == (1, 1)
+
+
 def test_no_events_is_no_shutdown():
     assert sd.count([], SINCE) == (0, 0)
