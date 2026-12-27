@@ -6,13 +6,18 @@
 # the cold time", so a round would not fall back to TimescaleDB's stale estimate. It still
 # does, while ibkr_trader's hourly sentiment scoring loads the same database. One page
 # read rarely lands in such a round, so this counts the rounds the dashboard's own log
-# says showed the estimate, over its current run, and reads the page as well.
+# says showed the estimate, and reads the page as well.
 #
 # Its first checker failed it on 2026-12-20: it passed on a run the page read had just
-# woken, which no load had met, so a 0 there said nothing about load. So the run counted
+# woken, which no load had met, so a 0 there said nothing about load. So the rounds counted
 # must also hold a try at price_bars' compressed-row sum that ran under a load on the
 # database (`loaded_counts`: 10 s or more, against 1 s warm and 4.3 s cold, or cancelled
 # at the statement timeout), and the check waits for one rather than passing without it.
+#
+# Its next one failed it on 2026-12-27: both counts covered only the current run, whose log
+# devkit's gateway starts over at each wake, so a sum counted in 38.1 s was lost to the wake
+# the check itself caused. The dashboard now keeps those lines in its own checkout across
+# restarts, and both counts are taken over every run in that log.
 
 request = "price_bars is a TimescaleDB hypertable, almost all of it in 791 compressed chunks: rows showed 699,178, but SELECT count(*) FROM price_bars is 6,537,115. ... hypertable_rows adds each chunk's own estimate to compressed_rows ... exact, nothing decompressed. (PR #181) ... compressed_rows runs under ROWS_MS = 30 s, not under UPDATED_MS. That is about 7x the cold time measured. (PR #183)"
 symptom = "On 2026-12-20 ibkr_trader's Postgres cancelled the deployed dashboard's compressed-row sum (SELECT sum(anon_1.n)) at its statement timeout 4 times (05:02, 12:49, 15:21, 16:21 UTC); 15:21 and 16:21 fall in the hourly sentiment-scoring job, during which psql timed the same sum at 18.8 s and 25.1 s against 1 s outside it. Each such round shows approximate_row_count = 699,178 of count(*) 6,537,259 for 5 minutes."
@@ -22,7 +27,7 @@ on = "DESKTOP-B9FC8VP"
 needs = ["ibkr_trader-db-1"]
 
 run = [
-  '"{python}" "{checkout}\checks\dashboard_estimate_rounds.py" --log "{home}\vs-code\devkit\logs\dashboards\data-lake.log" --env "{home}\vs-code\ibkr_trader\.env"',
+  '"{python}" "{checkout}\checks\dashboard_estimate_rounds.py" --log "{checkout}\logs\lake-dashboard-rounds.log" --env "{home}\vs-code\ibkr_trader\.env"',
 ]
 
 # Up to dashboard_hypertable.WAIT_S (600 s) for a woken dashboard's first round, then the
@@ -33,11 +38,11 @@ timeout = 900
 # check waits for a loaded count instead of failing while there is none.
 case = "loaded_counts"
 
-# The run counted met a load on the database at least once.
+# The rounds counted met a load on the database at least once.
 [measure.loaded_counts]
 min = 1
 
-# No round of the dashboard's current run showed TimescaleDB's estimate.
+# None of those rounds, in any run of the dashboard, showed TimescaleDB's estimate.
 [measure.estimate_rounds]
 max = 0
 

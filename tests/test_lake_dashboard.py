@@ -1343,16 +1343,21 @@ def test_compressed_rows_say_how_long_each_try_took(capsys, monkeypatch):
     assert f"counted in 18.8 s, try 2 of {dash.ROWS_TRIES}" in counted
 
 
-def test_the_rows_check_counts_what_the_dashboard_writes_under_load(capsys, monkeypatch):
-    """The check's `loaded_counts` reads the dashboard's own lines, so neither drifts."""
+def test_the_rows_check_counts_what_the_dashboard_writes_under_load(monkeypatch, tmp_path):
+    """The check reads the log the dashboard keeps, so neither drifts."""
     rounds = _check_script("dashboard_estimate_rounds.py")
+    monkeypatch.setattr(dash, "_rounds_log", None)
+    kept = tmp_path / dash.ROUNDS_LOG.name
+    dash.begin_rounds(kept, f"{rounds.STARTED}127.0.0.1:1/")
     monkeypatch.setattr(dash, "_clock", iter([0.0, 30.0, 30.0, 48.8, 50.0, 51.0]).__next__)
     connection = LoadedBatches([[], [], [(6_511_501,)], [], [(6_511_501,)]], cancels=1)
     tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
     dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars")  # under load
     dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars")  # quiet: 1 s
-    log = "\n".join([rounds.STARTED, capsys.readouterr().err])
-    assert rounds.loaded_counts(log) == 2
+    dash.estimated_rows("public.price_bars", 699_178)
+    lines = rounds.rounds(kept.read_text(encoding="utf-8"))
+    assert rounds.loaded_counts(lines) == 2
+    assert rounds.estimate_rounds(lines) == 1
 
 
 def _check_script(name):
@@ -1558,7 +1563,11 @@ class FakeServer:
 def test_main_serves_loopback_until_interrupted_then_closes(monkeypatch, tmp_path, capsys):
     SERVERS.clear()
     monkeypatch.setattr(dash, "ThreadingHTTPServer", FakeServer)
-    assert dash.main(["--port", "8791", "--root", str(tmp_path)]) == 0
+    monkeypatch.setattr(dash, "_rounds_log", None)  # so what `main` sets is put back
+    kept = tmp_path / "logs" / "rounds.log"
+    argv = ["--port", "8791", "--root", str(tmp_path), "--rounds-log", str(kept)]
+    assert dash.main(argv) == 0
+    assert "lake dashboard on http://127.0.0.1:8791/" in kept.read_text(encoding="utf-8")
     [server] = SERVERS
     assert server.address == ("127.0.0.1", 8791)
     assert issubclass(server.handler, BaseHTTPRequestHandler)
@@ -1571,9 +1580,55 @@ def test_main_closes_the_socket_when_serving_fails(monkeypatch, tmp_path):
     monkeypatch.setattr(
         dash, "ThreadingHTTPServer", lambda a, h: FakeServer(a, h, fail=OSError("socket"))
     )
+    monkeypatch.setattr(dash, "_rounds_log", None)
+    argv = ["--port", "1", "--root", str(tmp_path), "--rounds-log", str(tmp_path / "rounds.log")]
     with pytest.raises(OSError, match="socket"):
-        dash.main(["--port", "1", "--root", str(tmp_path)])
+        dash.main(argv)
     assert SERVERS[0].closed
+
+
+def test_the_rounds_log_outlives_a_restart(monkeypatch, tmp_path, capsys):
+    """dashboard-rows-under-load lost a sum counted in 38.1 s on 2026-12-27: stderr was its
+    only record, and the gateway starts that log over at every wake."""
+    monkeypatch.setattr(dash, "_rounds_log", None)
+    kept = tmp_path / "logs" / "rounds.log"
+    dash.note_round("before any run")
+    dash.begin_rounds(kept, "first run")
+    dash.note_round("lake-dashboard: public.price_bars:\n counted in 38.1 s")
+    dash.begin_rounds(kept, "second run")
+    stamped = [line.split(" ", 1) for line in kept.read_text(encoding="utf-8").splitlines()]
+    assert [text for _, text in stamped] == [
+        "first run",
+        "lake-dashboard: public.price_bars: counted in 38.1 s",
+        "second run",
+    ]
+    assert all(datetime.fromisoformat(stamp).tzinfo is not None for stamp, _ in stamped)
+    assert "before any run" in capsys.readouterr().err
+
+
+def test_a_start_keeps_only_the_newest_rounds(monkeypatch, tmp_path):
+    monkeypatch.setattr(dash, "_rounds_log", None)
+    monkeypatch.setattr(dash, "ROUNDS_KEPT", 2)
+    kept = tmp_path / "rounds.log"
+    kept.write_text("a\nb\nc\n", encoding="utf-8")
+    dash.begin_rounds(kept, "run")
+    assert [line.split(" ")[-1] for line in kept.read_text(encoding="utf-8").splitlines()] == [
+        "b",
+        "c",
+        "run",
+    ]
+
+
+def test_a_rounds_log_that_cannot_be_written_costs_no_round(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(dash, "_rounds_log", None)
+    blocked = tmp_path / "file"
+    blocked.write_text("", encoding="utf-8")
+    dash.begin_rounds(blocked / "rounds.log", "run")
+    assert dash._rounds_log is None
+    monkeypatch.setattr(dash, "_rounds_log", tmp_path)  # a directory: the append fails
+    dash.note_round("a round")
+    err = capsys.readouterr().err
+    assert "not kept" in err and "not written" in err and "a round" in err
 
 
 def test_main_needs_a_port():

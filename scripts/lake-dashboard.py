@@ -101,6 +101,11 @@ ROWS_MS = 30_000
 # sum from 1 s to 19 and 25 s on 2026-12-20, and past 30 s four times that day. A second
 # try reads the batches the first one brought into memory.
 ROWS_TRIES = 2
+# Where the deployed dashboard keeps how each round read a hypertable's rows
+# (`note_round`), and how many lines of earlier runs a start keeps: a round writes a few,
+# every SURVEY_SECONDS while it is awake, so this is over a week of them.
+ROUNDS_LOG = REPO_ROOT / "logs" / "lake-dashboard-rounds.log"
+ROUNDS_KEPT = 5_000
 # What `compressed_rows` times each try by; a test swaps it for a fixed sequence.
 _clock = time.monotonic
 # Above this many rows a table's "last updated" column is chosen indexed-first, since
@@ -528,6 +533,50 @@ def _hypertables(engine: Any) -> dict[tuple[str, str], Hypertable]:
     return found
 
 
+# Where `note_round` keeps its lines, and None until `main` says so: a test, or a script
+# that only imports this module, writes no log.
+_rounds_log: Path | None = None
+_rounds_lock = threading.Lock()
+
+
+def begin_rounds(path: Path, line: str) -> None:
+    """Keep every `note_round` line in `path` from now on, `line` first. What earlier runs
+    wrote there stays, down to its last `ROUNDS_KEPT` lines."""
+    global _rounds_log  # noqa: PLW0603 - one process serves one dashboard, and logs once
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            kept = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+            if len(kept) > ROUNDS_KEPT:
+                path.write_text("".join(kept[-ROUNDS_KEPT:]), encoding="utf-8")
+    except OSError as exc:
+        print(f"lake-dashboard: {path} not kept: {exc}", file=sys.stderr)
+        return
+    _rounds_log = path
+    _keep_round(line)
+
+
+def note_round(line: str) -> None:
+    """Say on stderr how one round read a hypertable's rows, and keep it across restarts.
+
+    devkit's gateway starts its log of stderr over at every wake, and wakes this dashboard
+    several times a day, so stderr alone lost the rounds that met a load on the database
+    before `checks/dashboard-rows-under-load.toml` could count them (2026-12-27)."""
+    print(line, file=sys.stderr)
+    _keep_round(line)
+
+
+def _keep_round(line: str) -> None:
+    if _rounds_log is None:
+        return
+    stamp = datetime.now(UTC).isoformat(timespec="seconds")
+    try:
+        with _rounds_lock, _rounds_log.open("a", encoding="utf-8") as kept:
+            kept.write(f"{stamp} {' '.join(line.split())}\n")
+    except OSError as exc:  # a full disk must not cost the page its numbers
+        print(f"lake-dashboard: {_rounds_log} not written: {exc}", file=sys.stderr)
+
+
 # The last exact `compressed_rows` of each hypertable, by database URL (its password
 # masked) and name, with when it was read. A round whose count is cancelled shows this
 # rather than TimescaleDB's estimate: compressed batches change only when a chunk is
@@ -557,7 +606,7 @@ def estimated_rows(label: str, approximate: Any) -> int | None:
     """TimescaleDB's own estimate of a hypertable's rows, and stderr says it is shown."""
     if approximate is None:
         return None
-    print(f"lake-dashboard: {label}: showing TimescaleDB's estimate", file=sys.stderr)
+    note_round(f"lake-dashboard: {label}: showing TimescaleDB's estimate")
     return int(approximate)
 
 
@@ -576,10 +625,9 @@ def packed_rows(engine: Any, chunks: Sequence[Sequence[Any]], label: str) -> int
     if key not in _LAST_PACKED:
         return None
     packed, read_at = _LAST_PACKED[key]
-    print(
+    note_round(
         f"lake-dashboard: {label}: showing the compressed rows counted at "
-        f"{read_at:%Y-%m-%d %H:%M:%S} UTC",
-        file=sys.stderr,
+        f"{read_at:%Y-%m-%d %H:%M:%S} UTC"
     )
     return packed
 
@@ -632,14 +680,13 @@ def compressed_rows(
                 connection.execute(text(f"SET LOCAL statement_timeout = {int(ROWS_MS)}"))
                 total = connection.execute(select(func.sum(packed.c.n))).scalar()
         except _database_errors() as exc:  # too slow or refused: try again
-            print(
+            note_round(
                 f"{what} not counted after {_clock() - started:.1f} s, try {attempt} of "
-                f"{ROWS_TRIES}: {refusal(exc)}",
-                file=sys.stderr,
+                f"{ROWS_TRIES}: {refusal(exc)}"
             )
             continue
         took = _clock() - started
-        print(f"{what} counted in {took:.1f} s, try {attempt} of {ROWS_TRIES}", file=sys.stderr)
+        note_round(f"{what} counted in {took:.1f} s, try {attempt} of {ROWS_TRIES}")
         return int(total or 0)
     return None
 
@@ -1449,6 +1496,12 @@ def build_parser() -> argparse.ArgumentParser:
         default=REPO_ROOT.parent,
         help="the folder holding the sibling checkouts (default: this checkout's parent)",
     )
+    parser.add_argument(
+        "--rounds-log",
+        type=Path,
+        default=ROUNDS_LOG,
+        help="where to keep how each round read a hypertable's rows (default: this checkout's logs/)",
+    )
     return parser
 
 
@@ -1456,7 +1509,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     surveys = Surveyor(args.root)
     server = ThreadingHTTPServer((HOST, args.port), make_handler(args.root, surveys))
-    print(f"lake dashboard on http://{HOST}:{args.port}/ reading {args.root}", flush=True)
+    serving = f"lake dashboard on http://{HOST}:{args.port}/ reading {args.root}"
+    print(serving, flush=True)
+    begin_rounds(args.rounds_log, serving)
     surveys.start()
     try:
         server.serve_forever()
