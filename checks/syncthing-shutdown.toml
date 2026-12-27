@@ -3,8 +3,11 @@
 # PR #214 promised that Syncthing no longer holds up a shutdown: its supervisor is told
 # first, asks it to exit, and ends it after 3 s if it has not. QA on 2026-12-25 found that
 # version installed and running, but no shutdown had happened since. This counts the owner's
-# own shutdowns since the deployed archive-sync.py last changed. The System log on this PC
-# keeps a day or two, which the half-hourly health run after the next boot falls well inside.
+# own shutdowns since the deployed archive-sync.py last changed, or tvshell's helper if that
+# changed later: the owner asked for a shutdown that stops on nothing, and the one of
+# 2026-12-26 02:51 stopped on EdgeGameAssist.exe, which that helper ends. The System log on
+# this PC keeps a day or two, which the half-hourly health run after the next boot falls well
+# inside.
 
 request = "Shutting down or restarting the PC stops on a nameless program that won't close, and I have to click through it."
 symptom = "On shutting down DESKTOP-ML5F3PJ (2026-12-25 00:58), Windows stopped on a nameless program; the System log named syncthing.exe as delaying system shutdown after 5000 ms."
@@ -14,7 +17,7 @@ on = "DESKTOP-ML5F3PJ"
 case = "shutdowns"
 
 run = [
-  '"{python}" "{checkout}\checks\syncthing_shutdown.py" "{home}\AppData\Local\Syncthing"',
+  '"{python}" "{checkout}\checks\syncthing_shutdown.py" "{home}\AppData\Local\Syncthing" --helper "{home}\TvShell\TvShell.exe"',
 ]
 
 [measure.shutdowns]
@@ -26,4 +29,9 @@ max = 0
 
 # And none in which the supervisor's own log does not show Syncthing gone within 5 s.
 [measure.not_ended_in_time]
+max = 0
+
+# Nor any shutdown that stopped on another program: the owner's nameless one was whichever
+# Windows showed. `delayed_by` in the output names them.
+[measure.programs_in_the_way]
 max = 0
