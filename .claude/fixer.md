@@ -82,7 +82,10 @@ at 180 s or it backgrounded it, ending `|| [ $SECONDS -gt 900 ]`; never `sleep`.
 
 If Claude Code stops a background task "because the system is running low on memory",
 the backgrounded wait is the call it will stop again: one bounded foreground wait is
-what is left, and it is not a poll.
+what is left, and it is not a poll. A long command that must not be cut short, one that
+stops a service or moves data, is never a session's own background task: start it with
+`python "$DEVKIT_DIR/scripts/detached.py" start NAME -- <command>`, then background
+`... wait NAME`, which can be stopped and given again while the command goes on.
 
 Diagnosing a failure and asking once are not polling; the waste begins at the *second*
 identical poll. To read a run's failed jobs by hand, use

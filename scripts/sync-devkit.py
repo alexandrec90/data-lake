@@ -46,6 +46,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -426,16 +427,52 @@ def git_head(path: Path) -> str | None:
     to `DEVKIT_VERSION` and their branches conflicted on that line alone (34ebf63d).
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            creationflags=NO_WINDOW,
-        )
-    except (OSError, subprocess.TimeoutExpired):
+        return _source_git(path, "rev-parse", "HEAD") or None
+    except SourceUnreadable:
         return None
-    return result.stdout.strip() or None if result.returncode == 0 else None
+
+
+# How a question about the source is asked of git: a busy PC gets a minute, three times.
+SOURCE_ATTEMPTS = 3
+SOURCE_TIMEOUT = 60
+SOURCE_RETRY_DELAY = 2
+
+
+class SourceUnreadable(RuntimeError):
+    """git never answered a question about the source, so there is no answer to act on."""
+
+
+def _source_git(path: Path, *args: str) -> str:
+    """stdout of `git -C path <args>`; "" where `path` is no repo or git is not installed.
+
+    Any other failure is retried, then raised with git's own words. Reading it as an
+    empty answer made one timed-out call mean "HEAD is not tagged", which failed a
+    release's adoption of a tag that was there (73d0dec1), and would have made a dirty
+    source read as clean.
+    """
+    said = ""
+    for attempt in range(SOURCE_ATTEMPTS):
+        if attempt:
+            time.sleep(SOURCE_RETRY_DELAY)
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(path), *args],
+                capture_output=True,
+                text=True,
+                timeout=SOURCE_TIMEOUT,
+                creationflags=NO_WINDOW,
+            )
+        except FileNotFoundError:
+            return ""
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            said = str(exc)
+            continue
+        if result.returncode == 0:
+            return result.stdout.strip()
+        said = result.stderr.strip() or f"exit {result.returncode}"
+        if "not a git repo" in said:
+            return ""
+    raise SourceUnreadable(f"could not read {path}: `git {' '.join(args)}` failed: {said}")
 
 
 def _git_out(path: Path, *args: str) -> str | None:
@@ -460,8 +497,12 @@ def source_tag(path: Path) -> str | None:
     untagged HEAD is a revision the consumer is structurally unable to pin. Pulling
     from one produces a project whose files come from a revision its own gate can
     never be pointed at -- which is not a warning, it is an unfixable state.
+
+    `tag --points-at`, not `describe --exact-match`: that one exits 128 for an untagged
+    HEAD and for a real failure alike. Raises `SourceUnreadable` when git never answered.
     """
-    return _git_out(path, "describe", "--tags", "--exact-match", "HEAD")
+    tags = _source_git(path, "tag", "--points-at", "HEAD", "--sort=-creatordate")
+    return tags.splitlines()[0] if tags else None
 
 
 def source_dirty(path: Path) -> bool:
@@ -470,9 +511,10 @@ def source_dirty(path: Path) -> bool:
     A dirty source is worse than an untagged one: the files copied out are not the
     files at HEAD, but the stamp records HEAD anyway. The result passes every
     consistency check that compares a project against *itself* and matches no
-    upstream revision that exists. Refusing is the only honest option.
+    upstream revision that exists. Refusing is the only honest option. Raises
+    `SourceUnreadable` when git never answered, since silence is not a clean tree.
     """
-    return bool(_git_out(path, "status", "--porcelain"))
+    return bool(_source_git(path, "status", "--porcelain"))
 
 
 def bump_pin(text: str, tag: str, repo: str = DEVKIT_REPO) -> tuple[str, str | None]:
@@ -1676,9 +1718,12 @@ def pull_refusal(src: Path, allow_dirty: bool, allow_untagged: bool) -> int:
     Both guards run *before* anything is copied: a refusal must leave the project
     exactly as it was, not half-upgraded with a stamp to match.
     """
-    # Both guards run *before* anything is copied: a refusal must leave the
-    # project exactly as it was, not half-upgraded with a stamp to match.
-    if source_dirty(src) and not allow_dirty:
+    try:
+        dirty, tag = source_dirty(src), source_tag(src)
+    except SourceUnreadable as exc:
+        print(f"sync-harness: {exc}. Nothing was pulled; run it again.", file=sys.stderr)
+        return 2
+    if dirty and not allow_dirty:
         print(
             f"sync-harness: {src} has uncommitted changes. Pulling from it copies "
             f"files that are at no upstream revision, while the stamp claims HEAD "
@@ -1687,7 +1732,6 @@ def pull_refusal(src: Path, allow_dirty: bool, allow_untagged: bool) -> int:
             file=sys.stderr,
         )
         return 2
-    tag = source_tag(src)
     if tag is None and not allow_untagged:
         print(
             f"sync-harness: {src} HEAD is not tagged. A consumer pins devkit by "

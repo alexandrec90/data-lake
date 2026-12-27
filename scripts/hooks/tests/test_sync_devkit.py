@@ -360,6 +360,51 @@ def test_a_non_repo_is_neither_tagged_nor_dirty(tmp_path):
     assert not sh.source_dirty(plain)
 
 
+def _flaky_git(monkeypatch, verb: str, failures: int) -> list[int]:
+    """Real git, but the first `failures` calls of `verb` time out. The calls seen."""
+    real, seen = subprocess.run, []
+
+    def run(cmd, **kwargs):
+        if verb in cmd:
+            seen.append(1)
+            if len(seen) <= failures:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(sh.subprocess, "run", run)
+    monkeypatch.setattr(sh, "SOURCE_RETRY_DELAY", 0)
+    return seen
+
+
+def test_a_git_that_timed_out_once_does_not_make_a_source_untagged(tmp_path, monkeypatch):
+    """73d0dec1: one of nine adoptions of v0.11.172 was refused as "HEAD is not tagged"
+    from the very tree the other eight pulled from."""
+    src = _repo(tmp_path / "src", tag="v9.9.9")
+    seen = _flaky_git(monkeypatch, "tag", 1)
+    assert sh.source_tag(src) == "v9.9.9"
+    assert len(seen) == 2
+
+
+@pytest.mark.parametrize("verb", ["tag", "status"])
+def test_pull_refusal_says_git_failed_rather_than_guessing(tmp_path, monkeypatch, capsys, verb):
+    """Neither guess is safe: no tag is a refusal about the wrong thing, and no changes
+    is a dirty source waved through. No `--allow-` flag excuses an unread source."""
+    src = _repo(tmp_path / "src", tag="v9.9.9")
+    _flaky_git(monkeypatch, verb, sh.SOURCE_ATTEMPTS)
+    assert sh.pull_refusal(src, allow_dirty=False, allow_untagged=False) == 2
+    said = capsys.readouterr().err
+    assert "could not read" in said and "timed out" in said
+    assert "not tagged" not in said
+
+
+def test_a_git_that_exits_non_zero_is_quoted(tmp_path, monkeypatch):
+    refused = subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership")
+    monkeypatch.setattr(sh.subprocess, "run", lambda *_a, **_k: refused)
+    monkeypatch.setattr(sh, "SOURCE_RETRY_DELAY", 0)
+    with pytest.raises(sh.SourceUnreadable, match="dubious ownership"):
+        sh.source_tag(tmp_path)
+
+
 def test_pull_refuses_a_dirty_source_without_copying_anything(tmp_path, monkeypatch):
     """The refusal has to come before the copy: a half-upgraded project with a
     matching stamp is the state that cannot be diagnosed afterwards."""
