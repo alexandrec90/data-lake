@@ -16,6 +16,8 @@ request = "A first survey was published only once every table had been read, so 
 symptom = "On 2026-12-24, in fresh wakes of the installed dashboard with the CPU saturated, social-scraper's page listed 1 table with 17 more to come at 4.1 s, and at 34.3 s an OperationalError (ConnectionTimeout) replaced it: no tables, no refresh. ibkr_trader's page showed the same error at 31.2, 74.7 and 75.4 s in three wakes, having listed no table."
 asked = "2026-12-24"
 on = "DESKTOP-B9FC8VP"
+# With ibkr_trader's database off, a miss says nothing about this dashboard.
+needs = ["ibkr_trader-db-1"]
 
 run = [
   '"{python}" "{checkout}\checks\dashboard_slow_connect.py" --env "{home}\vs-code\ibkr_trader\.env" --connect-seconds 21 --reply-seconds 0.05',
