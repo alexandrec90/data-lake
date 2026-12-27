@@ -86,6 +86,9 @@ SURVEY_WORKERS = 4
 # `warm_imports` before any of those threads imports. `data_lake.archive.store` pulls in
 # `sqlalchemy.orm` through `data_lake`, and botocore is the archive's S3 client.
 WARM_MODULES = ("sqlalchemy", "sqlalchemy.orm", "data_lake.archive.store", "botocore.exceptions")
+# What only a dataset's preview imports, warmed once the first round is done: no page shows
+# a number before `WARM_MODULES` are in, and these were three quarters of that wait.
+FRAME_MODULES = ("pandas", "pyarrow.parquet")
 # A page still waiting on its first survey reloads itself this often.
 REFRESH_SECONDS = 3
 # One table's "last updated" may take this long; past it the table shows "?".
@@ -319,6 +322,16 @@ def warm_imports(modules: Iterable[str] = WARM_MODULES) -> None:
 # Held while an engine or a store is made: those import a database driver or boto3 on
 # first use, which `warm_imports` cannot name, since they depend on each source's URL.
 _OPENING = threading.Lock()
+
+# Held while `warm_frames` imports, so a preview asked for during the worker's import waits
+# for it rather than racing it.
+_FRAMES = threading.Lock()
+
+
+def warm_frames() -> None:
+    """Import `FRAME_MODULES`, one thread at a time; at once when they already are."""
+    with _FRAMES:
+        warm_imports(FRAME_MODULES)
 
 
 # --- reading a database ----------------------------------------------------------------
@@ -839,6 +852,7 @@ def preview_dataset(
     if not manifest.partitions:
         return manifest, "", [], []
     key = max(manifest.partitions, key=lambda k: (manifest.partitions[k].max_ts, k))
+    warm_frames()
     frame = parquet_bytes_to_frame(store.get_bytes(key)).head(limit)
     rows = [tuple(record) for record in frame.itertuples(index=False, name=None)]
     return manifest, key, [str(c) for c in frame.columns], rows
@@ -1049,10 +1063,16 @@ class Surveyor:
             self._loop()
 
     def _loop(self) -> None:
+        framed = False
         while not self._stop.is_set():
             self._wake.clear()
             if self.root is not None:
                 self.survey(discover(self.root, self.lake_root))
+                if not framed:
+                    framed = True
+                    # On a thread of its own: a broken install is logged there and ends no
+                    # round, since only a preview needs these, and it meets the error again.
+                    threading.Thread(target=warm_frames, name="lake-frames", daemon=True).start()
             self._wake.wait(self.interval)
 
     def start(self) -> Surveyor:

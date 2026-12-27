@@ -13,8 +13,8 @@ can be queried directly with DuckDB/pandas for training and restored into a rebu
 import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Any
 
-import pandas as pd
 from sqlalchemy import delete, select, tuple_
 from sqlalchemy.orm import Session
 
@@ -116,6 +116,8 @@ def archive_price_bars(
     result = ArchiveResult()
     if not records:
         return result
+    import pandas as pd
+
     frame = pd.DataFrame.from_records(records)
     frame["ts"] = pd.to_datetime(frame["ts"], utc=True)
 
@@ -159,6 +161,13 @@ def _instrument_id(session: Session, cache: dict, symbol: str, exchange: str, cu
     return cache[triple]
 
 
+def _volume(value: Any) -> float | None:
+    """A bar's volume as Postgres takes it: a missing one comes back from Parquet as NaN."""
+    import pandas as pd
+
+    return None if pd.isna(value) else float(value)
+
+
 def restore_price_bars(
     session: Session,
     store: ObjectStore,
@@ -198,7 +207,7 @@ def restore_price_bars(
                 {
                     **record,
                     "ts": as_utc(record["ts"]),
-                    "volume": None if pd.isna(record["volume"]) else float(record["volume"]),
+                    "volume": _volume(record["volume"]),
                     "instrument_id": _instrument_id(
                         session,
                         instrument_cache,

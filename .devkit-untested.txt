@@ -58,7 +58,6 @@ scripts/sync-devkit.py::receipt_retired_present
 scripts/sync-devkit.py::remove_retired
 scripts/sync-devkit.py::retired_present
 src/data_lake/archive/parquet_io.py::ArchiveResult
-src/data_lake/archive/parquet_io.py::as_utc
 src/data_lake/archive/parquet_io.py::chunked
 src/data_lake/archive/parquet_io.py::merge_into_partition
 src/data_lake/archive/parquet_io.py::verify_partition

@@ -9,7 +9,7 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from data_lake.archive.bars import archive_price_bars, restore_price_bars
+from data_lake.archive.bars import _volume, archive_price_bars, restore_price_bars
 from data_lake.archive.parquet_io import parquet_bytes_to_frame
 from data_lake.archive.store import LocalDirStore
 from data_lake.db.models import Base, Instrument, PriceBar
@@ -163,6 +163,13 @@ def test_restore_rejects_inverted_range(seeded, tmp_path):
         restore_price_bars(
             seeded, LocalDirStore(tmp_path), start=date(2024, 2, 1), end=date(2024, 1, 1)
         )
+
+
+@pytest.mark.parametrize(
+    ("stored", "want"), [(None, None), (float("nan"), None), (0, 0.0), (12, 12.0)]
+)
+def test_a_missing_volume_is_restored_as_none(stored, want):
+    assert _volume(stored) == want
 
 
 def test_archive_rejects_negative_age(seeded, tmp_path):
