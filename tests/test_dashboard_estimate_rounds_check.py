@@ -71,14 +71,19 @@ def test_a_run_of_quiet_counts_has_none_under_load():
     assert _loaded(STARTED, _count(4.3), _count(1.0)) == 0
 
 
-def test_a_slow_count_and_a_cancelled_one_are_under_load():
-    """18.8 s and 25.1 s: psql's sum inside the hourly scoring job on 2026-12-20."""
-    assert _loaded(STARTED, _count(18.8), _count(25.1), CANCELLED, _count(1.0)) == 3
+def test_a_sum_that_was_counted_never_met_the_symptom():
+    """18.8 s and 25.1 s (psql, 2026-12-20) and 38.1 s (the dashboard, 2026-12-27) were all
+    counted, so they show no estimate with the defect unfixed either."""
+    assert _loaded(STARTED, _count(18.8), _count(25.1), _count(38.1)) == 0
 
 
-def test_the_threshold_sits_between_a_cold_read_and_a_loaded_one():
-    assert 4.3 < der.LOADED_S < 18.8
-    assert _loaded(STARTED, _count(der.LOADED_S)) == 1
+def test_each_try_cancelled_at_the_statement_timeout_counts():
+    assert _loaded(STARTED, CANCELLED, _count(18.8), CANCELLED, _count(1.0)) == 2
+
+
+@pytest.mark.parametrize("why", ["user request", "lock timeout"])
+def test_a_sum_cancelled_for_another_reason_is_not_load(why):
+    assert _loaded(STARTED, CANCELLED.replace("statement timeout", why)) == 0
 
 
 def test_a_refused_count_is_not_load():
@@ -86,26 +91,26 @@ def test_a_refused_count_is_not_load():
 
 
 def test_only_price_bars_counts_are_read():
-    assert _loaded(STARTED, _count(30.0, "public.option_quotes")) == 0
+    assert _loaded(STARTED, CANCELLED.replace("price_bars", "option_quotes")) == 0
 
 
 def test_a_restart_loses_neither_count():
-    """2026-12-27: a sum counted in 38.1 s was gone once the check's own page read had
-    woken the dashboard again."""
-    lines = der.rounds(_log(STARTED, _count(38.1), FELL_BACK, STARTED, _count(1.0)))
+    """2026-12-27: a loaded round was gone once the check's own page read had woken the
+    dashboard again."""
+    lines = der.rounds(_log(STARTED, CANCELLED, FELL_BACK, STARTED, _count(1.0)))
     assert der.loaded_counts(lines) == 1
     assert der.estimate_rounds(lines) == 1
 
 
 def test_an_install_loses_no_load_met_without_an_estimate():
-    log = "\n".join([_log(STARTED, _count(38.1), day=20), _log(STARTED, _count(1.0), day=22)])
+    log = "\n".join([_log(STARTED, CANCELLED, day=20), _log(STARTED, _count(1.0), day=22)])
     lines = der.counted_from(der.rounds(log), "2026-12-21T00:00:00+00:00")
     assert der.loaded_counts(lines) == 1
 
 
 def test_an_estimate_older_than_the_install_goes_with_the_load_it_was_shown_under():
     """A fix must be able to turn the check green, and only over a load it has met itself."""
-    old = _log(STARTED, _count(38.1), FELL_BACK, day=20)
+    old = _log(STARTED, CANCELLED, FELL_BACK, day=20)
     lines = der.counted_from(
         der.rounds("\n".join([old, _log(STARTED, day=22)])), "2026-12-21T00:00:00+00:00"
     )
@@ -135,7 +140,7 @@ def test_the_check_reads_the_log_that_outlives_a_restart():
 
 def test_main_prints_every_measure(monkeypatch, tmp_path, capsys):
     log = tmp_path / "rounds.log"
-    log.write_text(_log(STARTED, _count(25.1), FELL_BACK), encoding="utf-8")
+    log.write_text(_log(STARTED, CANCELLED, FELL_BACK), encoding="utf-8")
     monkeypatch.setenv(der.SINCE_ENV, "2026-12-19T00:00:00")
     monkeypatch.setattr(der.page, "read_page", lambda url, wait: ["cells"])
     monkeypatch.setattr(der.page, "shown", lambda cells: (6_537_115, None))

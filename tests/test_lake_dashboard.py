@@ -1233,7 +1233,9 @@ class LoadedBatches(FakeConnection):
         if "_ts_meta_count" in sql and self.cancels > 0:
             self.cancels -= 1
             self.sent.append(sql)
-            raise OperationalError(sql, {}, Exception("canceling statement due to timeout"))
+            raise OperationalError(
+                sql, {}, Exception("canceling statement due to statement timeout")
+            )
         return super().execute(statement)
 
 
@@ -1308,7 +1310,9 @@ class ColdBatches(FakeConnection):
             self.timeout_ms = int(sql.rsplit("=", 1)[1])
         elif "_ts_meta_count" in sql and self.timeout_ms < self.READ_MS:
             self.sent.append(sql)
-            raise OperationalError(sql, {}, Exception("canceling statement due to timeout"))
+            raise OperationalError(
+                sql, {}, Exception("canceling statement due to statement timeout")
+            )
         return super().execute(statement)
 
 
@@ -1325,7 +1329,7 @@ def test_compressed_rows_say_why_they_fell_back(capsys):
     tables = [(INTERNAL, "compress_hyper_2_1583_chunk")]
     assert dash.compressed_rows(FakeEngine(connection), tables) is None
     err = capsys.readouterr().err
-    assert "compressed rows" in err and "canceling statement due to timeout" in err
+    assert "compressed rows" in err and "canceling statement due to statement timeout" in err
     assert "1 compressed table" in err
     assert f"try {dash.ROWS_TRIES} of {dash.ROWS_TRIES}" in err
 
@@ -1356,7 +1360,7 @@ def test_the_rows_check_counts_what_the_dashboard_writes_under_load(monkeypatch,
     dash.compressed_rows(FakeEngine(connection), tables, "public.price_bars")  # quiet: 1 s
     dash.estimated_rows("public.price_bars", 699_178)
     lines = rounds.rounds(kept.read_text(encoding="utf-8"))
-    assert rounds.loaded_counts(lines) == 2
+    assert rounds.loaded_counts(lines) == 1  # the cancelled try, not the 18.8 s one after it
     assert rounds.estimate_rounds(lines) == 1
 
 
