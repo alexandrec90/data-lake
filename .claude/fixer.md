@@ -46,8 +46,9 @@ it: the next fixer on this machine hits the same wall.
 **Admin rights are never a blocker.** Every PC's SSH login is an administrator's at High
 integrity: run the elevated command yourself with `ssh <host>`, and on this PC through a
 peer (`ssh <peer>`, then `ssh <this PC's hostname, lower-cased>`: no PC's fleet block in
-`~/.ssh/config` lists itself, and every peer's names it that way). That hop can land in
-Windows PowerShell 5, which refuses `&&` and mangles quoting nested through two hops: put
+`~/.ssh/config` lists itself, and every peer's names it that way). An SSH login lands
+in `cmd.exe` on some PCs, which has no `$p` and no `;`, and in Windows PowerShell 5 on
+others, which refuses `&&`; quoting nested through two hops is mangled in either: put
 the commands in a `.ps1` on that PC and run it with
 `powershell -NoProfile -ExecutionPolicy Bypass -File <path>`, never `pwsh`, which an SSH
 login may be unable to start. A setting or secret another PC already has is copied

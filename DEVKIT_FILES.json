@@ -1,14 +1,14 @@
 {
-  "devkit_tag": "v0.11.168",
+  "devkit_tag": "v0.11.169",
   "files": {
     ".claude/engineering-evidence.md": "c158ff0ab583ac1c88b064a6bc89d221f06631380f840e6a4bcc6427d3864d4a",
-    ".claude/fixer.md": "15720984d42524fc53b744ca31644ac7d3360f7d8591fa9df12458494eb78056",
+    ".claude/fixer.md": "2b18f6ec95cf0f22f7e634d1d97d879d70cfa4fcbc931ad3c0130525f69a6a0f",
     ".claude/hooks/session-start.sh": "b24d6984809d5ae04ef36aa16a1dea0fbfd11c6b2f70c7d2ed3c935e312a4de2",
     ".claude/rules/authoring.md": "6b2ac11c4fbfe094c1c7b4fa64406d8a5af6fef57467090848c3983dd076ea11",
     ".claude/rules/dashboards.md": "a63f54303c75f6165b4b51da27706bb5a89fab288f9bcdd9a39eb5a6a26bcc04",
     ".claude/rules/engineering.md": "9643efb986774e046c86834782613e4aca05bfc926ee7e21b9ccfff63b729159",
     ".claude/rules/local-e2e.md": "e4a47d1e14179a6d3033c77c90ee8520cf1b3891cf80f80963530ba2613b9af1",
-    ".claude/rules/session-scope.md": "44a3e0686c5a6cd8280d6533a7853347ad22fba69d8e08a140908980c9404d91",
+    ".claude/rules/session-scope.md": "4f5bb88a2bfc3b344b2da8914b9a0a9dbef800021488c74549bed6cad78c2ceb",
     ".claude/ship-intent.md": "291ba640117c2dcd61fb53b87ad73ea0364688b916e00d598b04e634b2b3108b",
     ".claude/skills/create-dashboard/SKILL.md": "7f9718ea8c822597fe610fdbc6cbf636c5ce0a1d835b006c2d44a6a7eb00f56b",
     ".claude/skills/go-nuts/SKILL.md": "594b0996b7cb2c7558415e32e7a96ee81bd07f6486c0ba924d86cb05ca9f2743",
