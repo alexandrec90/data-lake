@@ -647,11 +647,10 @@ def compressed_rows(
     """How many rows TimescaleDB's compressed `tables` hold, exactly, or None when each of
     `ROWS_TRIES` takes past `ROWS_MS` or the database refuses, saying which on stderr.
 
-    Each try writes to stderr how long it took, counted or not. That time is how
-    `checks/dashboard-rows-under-load.toml` tells a round under a load on the database
-    from a quiet one: the sum took 1 s quiet and 19 to 25 s under ibkr_trader's hourly
-    sentiment scoring, and a check that cannot see which rounds met the load passes on a
-    run that never met it.
+    Each try writes to stderr how long it took, counted or not, and why not. That reason
+    is how `checks/dashboard-rows-under-load.toml` finds a round whose sum a load on the
+    database outlasted (1 s quiet, past 30 s at times under ibkr_trader's hourly sentiment
+    scoring): a check that cannot see one passes on a run that never met it.
 
     A compressed row is a batch of up to a thousand that records how many it packs in
     `_ts_meta_count`, so the sum decompresses nothing: 1.2 s over `price_bars`'s 791,
