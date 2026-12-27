@@ -5,16 +5,24 @@ install hint only when archiving is actually attempted. Partitions are merged, n
 overwritten blindly: an existing object is read, new rows are appended, duplicates on the
 partition's natural key collapse to the already-archived row. Nothing is ever removed from
 a partition here.
+
+pandas is imported inside the functions that build a frame, here and in every archive
+module: with numpy and pyarrow behind it, it is most of the package's import time, and
+opening a store or reading the catalog needs none of it.
 """
+
+from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from io import BytesIO
-
-import pandas as pd
+from typing import TYPE_CHECKING
 
 from data_lake.archive.store import ObjectStore
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 #: Bound on SQL ``IN (...)`` parameter lists (SQLite's historical limit is 999).
 SQL_IN_CHUNK = 500
@@ -47,6 +55,8 @@ def frame_to_parquet_bytes(frame: pd.DataFrame) -> bytes:
 
 def parquet_bytes_to_frame(data: bytes) -> pd.DataFrame:
     _require_pyarrow()
+    import pandas as pd
+
     return pd.read_parquet(BytesIO(data), engine="pyarrow")
 
 
@@ -67,8 +77,11 @@ def parquet_bytes_to_frames(data: bytes, batch_rows: int) -> Iterator[pd.DataFra
 
 def as_utc(value: datetime | pd.Timestamp) -> datetime:
     """Normalize to a tz-aware UTC ``datetime`` (SQLite returns naive UTC timestamps)."""
-    if isinstance(value, pd.Timestamp):
-        value = value.to_pydatetime()
+    if type(value) is not datetime:  # a plain one, as in a manifest, needs no pandas
+        import pandas as pd
+
+        if isinstance(value, pd.Timestamp):
+            value = value.to_pydatetime()
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
@@ -76,7 +89,8 @@ def key_tuples(frame: pd.DataFrame, columns: Sequence[str]) -> set[tuple]:
     """The frame's natural-key tuples, timestamps normalized so DB and Parquet rows match."""
     keys: set[tuple] = set()
     for row in frame[list(columns)].itertuples(index=False):
-        keys.add(tuple(as_utc(v) if isinstance(v, (datetime, pd.Timestamp)) else v for v in row))
+        # A pandas Timestamp is a datetime too.
+        keys.add(tuple(as_utc(v) if isinstance(v, datetime) else v for v in row))
     return keys
 
 
@@ -88,6 +102,8 @@ def merge_into_partition(
     Existing archived rows win on collision (archived data is immutable). Returns the merged
     frame that was uploaded.
     """
+    import pandas as pd
+
     try:
         existing = parquet_bytes_to_frame(store.get_bytes(key))
     except KeyError:

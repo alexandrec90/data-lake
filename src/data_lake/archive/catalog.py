@@ -14,16 +14,19 @@ can be rebuilt from them at any time (``rebuild_catalog``). Reading the catalog 
 Parquet), not to *read* an existing manifest.
 """
 
+from __future__ import annotations
+
 import json
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any
-
-import pandas as pd
+from typing import TYPE_CHECKING, Any
 
 from data_lake.archive.parquet_io import as_utc, parquet_bytes_to_frame
 from data_lake.archive.store import ObjectStore
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +210,8 @@ def manifest_key(dataset: str) -> str:
 
 
 def _partition_entry(frame: pd.DataFrame, ts_column: str, now: datetime) -> PartitionEntry:
+    import pandas as pd
+
     ts = pd.to_datetime(frame[ts_column], utc=True)
     return PartitionEntry(
         rows=len(frame),

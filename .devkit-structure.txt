@@ -15,7 +15,7 @@
 # Module size -- `file_lines`, `imports`, `definitions` -- is advisory and never here.
 #
 # Regenerate only when adopting the gate: python scripts/hooks/structure_check.py --seed
-complexity::src/data_lake/archive/bars.py::restore_price_bars = 18
+complexity::src/data_lake/archive/bars.py::restore_price_bars = 17
 complexity::src/data_lake/ingestion/news/newsapi.py::fetch = 16
 complexity::src/data_lake/ingestion/social/google_trends.py::fetch = 16
 dependency::pyproject.toml::boto3 = 1

@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
-import pandas as pd
 from sqlalchemy import Row, and_, null, or_, select, update
 from sqlalchemy.orm import Session
 
@@ -149,6 +148,8 @@ def _archive_batch(
     rows = [row for row in batch if row.raw is not None]
     if not rows:
         return
+    import pandas as pd
+
     frame = pd.DataFrame.from_records(
         [
             {

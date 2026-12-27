@@ -1650,6 +1650,98 @@ def test_a_first_round_imports_sqlalchemy_without_racing_itself(tmp_path):
     assert done.stdout.strip() == "", done.stdout
 
 
+# Everything a woken dashboard does before its pages show numbers, in a fresh interpreter.
+FIRST_SURVEY = """
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("lake_dashboard", sys.argv[1])
+dash = sys.modules["lake_dashboard"] = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(dash)
+dash.warm_imports()
+archive = dash.EnvArchive(archive_backend="local", archive_local_dir=sys.argv[2])
+survey = dash.survey_archive(archive, dash.open_store)
+assert survey.error is None and survey.datasets, survey
+dash.survey_database(f"sqlite:///{sys.argv[2]}/lake.sqlite", dash.open_survey_engine)
+print(" ".join(m for m in ("pandas", "numpy", "pyarrow") if m in sys.modules))
+"""
+
+
+def test_a_first_survey_imports_no_dataframe_library(store):
+    """The wake at 03:02 on 2026-12-27 logged `imports warmed in 149.5 s`, on a PC whose
+    disk was busy, and every page said "surveying" for all of it. Three quarters of what it
+    imported was pandas with numpy and pyarrow, which only a dataset's preview uses."""
+    import subprocess
+    import sys
+
+    done = subprocess.run(
+        [sys.executable, "-c", FIRST_SURVEY, str(Path(dash.__file__)), str(store.root)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert done.stdout.strip() == ""
+
+
+def test_the_worker_warms_dataframes_once_after_its_first_round(monkeypatch, tmp_path):
+    calls: list[str] = []
+    warmed = threading.Event()
+    surveyor = dash.Surveyor(tmp_path, interval=0)
+
+    def one_round(_sources):
+        if calls:
+            assert warmed.wait(10), "the first round started no warming"
+        calls.append("round")
+        if calls.count("round") == 3:
+            surveyor._stop.set()
+
+    def frames():
+        calls.append("frames")
+        warmed.set()
+
+    monkeypatch.setattr(surveyor, "survey", one_round)
+    monkeypatch.setattr(dash, "warm_frames", frames)
+    surveyor._loop()
+    assert calls == ["round", "frames", "round", "round"]
+
+
+def test_a_broken_dataframe_install_does_not_end_the_rounds(monkeypatch, tmp_path):
+    rounds: list[int] = []
+    raised: list[BaseException | None] = []
+    logged = threading.Event()
+    surveyor = dash.Surveyor(tmp_path, interval=0)
+
+    def one_round(_sources):
+        if rounds:
+            assert logged.wait(10), "the broken install was never reported"
+            surveyor._stop.set()
+        rounds.append(1)
+
+    def broken():
+        raise ValueError("numpy.dtype size changed")
+
+    def hook(args):  # Python's own prints the traceback on stderr
+        raised.append(args.exc_value)
+        logged.set()
+
+    monkeypatch.setattr(threading, "excepthook", hook)
+    monkeypatch.setattr(surveyor, "survey", one_round)
+    monkeypatch.setattr(dash, "warm_frames", broken)
+    surveyor._loop()
+    assert len(rounds) == 2
+    assert [str(exc) for exc in raised] == ["numpy.dtype size changed"]
+
+
+def test_warm_frames_imports_them_one_thread_at_a_time(monkeypatch):
+    seen: list[tuple[tuple[str, ...], bool]] = []
+    monkeypatch.setattr(
+        dash, "warm_imports", lambda names: seen.append((names, dash._FRAMES.locked()))
+    )
+    dash.warm_frames()
+    assert seen == [(dash.FRAME_MODULES, True)]
+    assert not dash._FRAMES.locked()
+
+
 def test_warm_imports_leaves_a_missing_module_to_the_survey_that_needs_it(monkeypatch):
     imported: list[str] = []
 
