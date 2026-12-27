@@ -372,15 +372,21 @@ def open_survey_engine(url: str) -> Any:
     return open_engine(url, SURVEY_CONNECT_SECONDS, hold_connection=True)
 
 
-def estimate_rows(live: int | None, reltuples: float | None, heap_bytes: int | None) -> int | None:
+def estimate_rows(
+    live: int | None, reltuples: float | None, heap_bytes: int | None, counted: bool = True
+) -> int | None:
     """A Postgres table's row count without scanning it.
 
     `n_live_tup` is the running count, but it is lost on a crash or an unclean shutdown
-    and reads 0 until the table is written again; `reltuples` survives, as of the last
-    ANALYZE, and is -1 for a table never analyzed. A table with no heap pages is empty.
-    None when nothing says.
+    and restarts from 0; `reltuples` survives, as of the last ANALYZE, and is -1 for a
+    table never analyzed. A table with no heap pages is empty. None when nothing says.
+
+    `counted` is whether the statistics record an ANALYZE or VACUUM, each of which sets
+    `n_live_tup` to the whole table's count. Without one it holds only the rows written
+    since the loss, a floor: ibkr_trader's `social_posts` read as 11,511 rows of 26.6
+    million on 2026-12-27.
     """
-    if live:
+    if live and (counted or reltuples is None or live >= reltuples):
         return int(live)
     if reltuples is not None and reltuples > 0:
         return int(reltuples)
@@ -399,15 +405,17 @@ def _postgres_sizes(connection: Any) -> Sized:
     rows = connection.execute(
         text(
             "SELECT n.nspname, c.relname, s.n_live_tup, c.reltuples, "
-            "pg_total_relation_size(c.oid), pg_relation_size(c.oid) "
+            "pg_total_relation_size(c.oid), pg_relation_size(c.oid), "
+            "COALESCE(s.last_analyze, s.last_autoanalyze, s.last_vacuum, s.last_autovacuum) "
+            "IS NOT NULL "
             "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "LEFT JOIN pg_stat_user_tables s ON s.relid = c.oid "
             "WHERE c.relkind = 'r'"
         )
     )
     return {
-        (schema, name): (estimate_rows(live, reltuples, heap), int(total))
-        for schema, name, live, reltuples, total, heap in rows
+        (schema, name): (estimate_rows(live, reltuples, heap, counted), int(total))
+        for schema, name, live, reltuples, total, heap, counted in rows
     }
 
 
