@@ -106,15 +106,27 @@ def read_truth(url: str) -> tuple[int, datetime | None]:
 
 
 def read_page(url: str, wait_s: float) -> list[str]:
+    """`TABLE`'s row, asked for until the page has one or `wait_s` has passed.
+
+    An asleep dashboard is started by the first request. Asked as a browser asks, devkit's
+    gateway answers at once with a 503 page to watch the start on; a request that accepts
+    no HTML it holds for the whole wake, 31.3 s on 2026-12-27, past the 30 s given here. So
+    a refused or timed-out read is a dashboard not up yet, like a page with no row.
+    """
+    request = urllib.request.Request(url, headers={"Accept": "text/html"})  # noqa: S310 - loopback
     deadline = time.monotonic() + wait_s
     while True:
-        with urllib.request.urlopen(url, timeout=30) as response:  # noqa: S310 - loopback
-            page = response.read().decode("utf-8")
+        why = "the page has no such row"
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:  # noqa: S310 - loopback
+                page = response.read().decode("utf-8")
+        except OSError as exc:  # HTTPError, URLError and a timed-out read are all one
+            page, why = "", str(exc)
         cells = row_cells(page, TABLE)
         if cells is not None and len(cells) >= 4:
             return cells
         if time.monotonic() > deadline:
-            raise SystemExit(f"{url} has no surveyed {TABLE} row after {wait_s:.0f} s")
+            raise SystemExit(f"{url} has no surveyed {TABLE} row after {wait_s:.0f} s: {why}")
         time.sleep(10)
 
 
