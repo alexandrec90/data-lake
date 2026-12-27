@@ -16,26 +16,36 @@ der = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(der)
 
 STARTED = "lake dashboard on http://127.0.0.1:61198/ reading C:\\Users\\alexa\\vs-code"
-# What the deployed dashboard printed for a cancelled round before 2026-12-20's fix.
-FELL_BACK = (
-    "lake-dashboard: compressed rows of 791 compressed table(s) not counted, showing "
-    "TimescaleDB's estimate: OperationalError: canceling statement due to statement timeout"
-)
+FELL_BACK = "lake-dashboard: public.price_bars: showing TimescaleDB's estimate"
+
+
+def _log(*texts: str, day: int = 20) -> str:
+    """The rounds log holding `texts`, a minute apart on one day of December 2026."""
+    return "\n".join(
+        f"2026-12-{day}T12:{minute:02}:00+00:00 {text}" for minute, text in enumerate(texts)
+    )
+
+
+def _loaded(*texts: str) -> int:
+    return der.loaded_counts(der.rounds(_log(*texts)))
 
 
 def test_a_run_without_a_fallback_counts_none():
-    log = "\n".join([STARTED, '127.0.0.1 "GET /db/ibkr_trader HTTP/1.1" 200 -'])
-    assert der.estimate_rounds(log) == 0
+    assert der.estimate_rounds(der.rounds(_log(STARTED, _count(1.0)))) == 0
 
 
 def test_each_round_that_showed_the_estimate_counts():
-    log = "\n".join([STARTED, FELL_BACK, '127.0.0.1 "GET / HTTP/1.1" 200 -', FELL_BACK])
-    assert der.estimate_rounds(log) == 2
+    log = _log(STARTED, FELL_BACK, _count(1.0), FELL_BACK)
+    assert der.estimate_rounds(der.rounds(log)) == 2
 
 
 def test_a_log_that_is_not_the_dashboards_stops_rather_than_reading_zero():
     with pytest.raises(SystemExit):
-        der.estimate_rounds("Downloading ruff (10.0MiB)\n")
+        der.rounds("Downloading ruff (10.0MiB)\n" + _log(_count(20.0)))
+
+
+def test_a_line_with_no_date_is_passed_over():
+    assert der.rounds(f"noise\n{_log(STARTED)}\n\n")[0][1] == STARTED
 
 
 def _count(seconds: float, label: str = "public.price_bars") -> str:
@@ -58,33 +68,54 @@ REFUSED = (
 
 def test_a_run_of_quiet_counts_has_none_under_load():
     """The run the checker failed: the page read woke it, and no round met any load."""
-    log = "\n".join([STARTED, _count(4.3), _count(1.0), '127.0.0.1 "GET / HTTP/1.1" 200 -'])
-    assert der.loaded_counts(log) == 0
+    assert _loaded(STARTED, _count(4.3), _count(1.0)) == 0
 
 
 def test_a_slow_count_and_a_cancelled_one_are_under_load():
     """18.8 s and 25.1 s: psql's sum inside the hourly scoring job on 2026-12-20."""
-    log = "\n".join([STARTED, _count(18.8), _count(25.1), CANCELLED, _count(1.0)])
-    assert der.loaded_counts(log) == 3
+    assert _loaded(STARTED, _count(18.8), _count(25.1), CANCELLED, _count(1.0)) == 3
 
 
 def test_the_threshold_sits_between_a_cold_read_and_a_loaded_one():
     assert 4.3 < der.LOADED_S < 18.8
-    assert der.loaded_counts("\n".join([STARTED, _count(der.LOADED_S)])) == 1
+    assert _loaded(STARTED, _count(der.LOADED_S)) == 1
 
 
 def test_a_refused_count_is_not_load():
-    assert der.loaded_counts("\n".join([STARTED, REFUSED])) == 0
+    assert _loaded(STARTED, REFUSED) == 0
 
 
 def test_only_price_bars_counts_are_read():
-    log = "\n".join([STARTED, _count(30.0, "public.option_quotes")])
-    assert der.loaded_counts(log) == 0
+    assert _loaded(STARTED, _count(30.0, "public.option_quotes")) == 0
 
 
-def test_loaded_counts_also_refuse_a_log_that_is_not_the_dashboards():
-    with pytest.raises(SystemExit):
-        der.loaded_counts(_count(20.0))
+def test_a_restart_loses_neither_count():
+    """2026-12-27: a sum counted in 38.1 s was gone once the check's own page read had
+    woken the dashboard again."""
+    lines = der.rounds(_log(STARTED, _count(38.1), FELL_BACK, STARTED, _count(1.0)))
+    assert der.loaded_counts(lines) == 1
+    assert der.estimate_rounds(lines) == 1
+
+
+def test_an_install_loses_no_load_met_without_an_estimate():
+    log = "\n".join([_log(STARTED, _count(38.1), day=20), _log(STARTED, _count(1.0), day=22)])
+    lines = der.counted_from(der.rounds(log), "2026-12-21T00:00:00+00:00")
+    assert der.loaded_counts(lines) == 1
+
+
+def test_an_estimate_older_than_the_install_goes_with_the_load_it_was_shown_under():
+    """A fix must be able to turn the check green, and only over a load it has met itself."""
+    old = _log(STARTED, _count(38.1), FELL_BACK, day=20)
+    lines = der.counted_from(
+        der.rounds("\n".join([old, _log(STARTED, day=22)])), "2026-12-21T00:00:00+00:00"
+    )
+    assert (der.estimate_rounds(lines), der.loaded_counts(lines)) == (0, 0)
+
+
+def test_an_estimate_since_the_install_counts():
+    lines = der.rounds(_log(STARTED, FELL_BACK, day=22))
+    assert der.estimate_rounds(der.counted_from(lines, "2026-12-21T00:00:00+00:00")) == 1
+    assert der.counted_from(lines, "") == lines
 
 
 def test_the_check_waits_for_a_loaded_count_and_bounds_it_from_below():
@@ -95,9 +126,17 @@ def test_the_check_waits_for_a_loaded_count_and_bounds_it_from_below():
     assert toml["measure"]["rows_error_pct"] == {"max": 10}
 
 
+def test_the_check_reads_the_log_that_outlives_a_restart():
+    [run] = tomllib.loads(_PATH.with_name("dashboard-rows-under-load.toml").read_text("utf-8"))[
+        "run"
+    ]
+    assert "{checkout}\\logs\\lake-dashboard-rounds.log" in run
+
+
 def test_main_prints_every_measure(monkeypatch, tmp_path, capsys):
-    log = tmp_path / "data-lake.log"
-    log.write_text("\n".join([STARTED, _count(25.1), FELL_BACK]), encoding="utf-8")
+    log = tmp_path / "rounds.log"
+    log.write_text(_log(STARTED, _count(25.1), FELL_BACK), encoding="utf-8")
+    monkeypatch.setenv(der.SINCE_ENV, "2026-12-19T00:00:00")
     monkeypatch.setattr(der.page, "read_page", lambda url, wait: ["cells"])
     monkeypatch.setattr(der.page, "shown", lambda cells: (6_537_115, None))
     monkeypatch.setattr(der.page, "database_url", lambda env: "postgresql://")
