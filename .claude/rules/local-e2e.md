@@ -102,11 +102,12 @@ never from the code you are about to change:
 | Key | |
 | --- | --- |
 | `request`, `symptom`, `asked` | the owner's words, and the date |
-| `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{work}`, `{python}` and `{home}` are filled in. One that counts events in a log counts from `DEVKIT_ACCEPTANCE_SINCE`, this machine's last clean install (local time, ISO; unset when none), or an event the fix ended keeps it red for good |
+| `run` | commands that measure the symptom on the real machine, each value printed as a `name = value` line; `{checkout}`, `{deployed}`, `{work}`, `{python}` and `{home}` are filled in. Read what the installed program writes (`logs/`) under `{deployed}`: a fixer measures its worktree as `{checkout}`, which has none of it. One that counts events in a log counts from `DEVKIT_ACCEPTANCE_SINCE`, this machine's last clean install (local time, ISO; unset when none), or an event the fix ended keeps it red for good |
 | `[measure.<name>]` | the pass condition, as numbers: `max`, `min`, `below`, `above` |
 | `on` | the hostname, when only one machine can measure it; above the first `[measure]` table, like every key but the bounds |
 | `owner_switch` | for what the owner may switch off on purpose: commands printing `on = 0` while it is off, `on = 1` while on; off, the check is neither measured nor red |
 | `case` | for a symptom only the owner's own use brings about: the `[measure.<name>]`, bounded by `min`, that counts it. While that count alone is short, the check waits, red only once the symptom shows or two weeks pass. Any other bound that is short is red at once, so put no `min` on a second count of the same use |
+| `needs` | the containers another project runs that the check reads, by name (`needs = ["ibkr_trader-db-1"]`): a miss while one is down is measured again on the next run, red only after a day |
 
 The same job hands each new or edited check to a checker session (devkit's
 `scripts/acceptance.py`). That session sees only the request and the check, measures it,
@@ -117,7 +118,7 @@ says the fault is the check itself: then it repairs the command that broke, or m
 check measure the request, every bound kept or tightened, and a checker judges that edit.
 A check red only over an event older than the fix's install has its start moved to that
 install, and nothing else.
-The second fail goes to the owner. A passed check is measured again on every fire. Measuring the symptom before the
+The second fail goes to a devkit session. A passed check is measured again on every fire. Measuring the symptom before the
 fix is research, and allowed. "Should work" is not a result.
 
 **Measure the symptom on the owner's real content, never on a stand-in.** A speaker fix
