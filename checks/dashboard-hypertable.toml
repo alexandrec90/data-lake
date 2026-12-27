@@ -9,6 +9,8 @@ request = "TimescaleDB internals are hidden. ibkr_trader keeps price_bars as a h
 symptom = "On http://127.0.0.1:8791/db/ibkr_trader, two survey rounds (12:30:59 and 12:36:54 UTC) showed price_bars at 699,178 rows while SELECT count(*) FROM price_bars returned 6,537,115, and its updated column read '?' in both while max(ts) was 2026-12-19 00:00."
 asked = "2026-12-19"
 on = "DESKTOP-B9FC8VP"
+# With ibkr_trader's database off, a miss says nothing about this dashboard.
+needs = ["ibkr_trader-db-1"]
 
 run = [
   '"{python}" "{checkout}\checks\dashboard_hypertable.py" --env "{home}\vs-code\ibkr_trader\.env"',
