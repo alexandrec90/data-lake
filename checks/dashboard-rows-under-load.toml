@@ -29,8 +29,10 @@ on = "DESKTOP-B9FC8VP"
 # With ibkr_trader's database off, a miss says nothing about this dashboard.
 needs = ["ibkr_trader-db-1"]
 
+# The log is the installed dashboard's: `{checkout}` is a fixer's worktree when it measures
+# its own change, and a worktree has no such log.
 run = [
-  '"{python}" "{checkout}\checks\dashboard_estimate_rounds.py" --log "{checkout}\logs\lake-dashboard-rounds.log" --env "{home}\vs-code\ibkr_trader\.env"',
+  '"{python}" "{checkout}\checks\dashboard_estimate_rounds.py" --log "{home}\vs-code\data-lake\logs\lake-dashboard-rounds.log" --env "{home}\vs-code\ibkr_trader\.env"',
 ]
 
 # Up to dashboard_hypertable.WAIT_S (600 s) for a woken dashboard's first round, then the

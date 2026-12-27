@@ -135,7 +135,9 @@ def test_the_check_reads_the_log_that_outlives_a_restart():
     [run] = tomllib.loads(_PATH.with_name("dashboard-rows-under-load.toml").read_text("utf-8"))[
         "run"
     ]
-    assert "{checkout}\\logs\\lake-dashboard-rounds.log" in run
+    # The installed dashboard's log, which the worktree a fixer measures has none of.
+    assert '--log "{home}\\vs-code\\data-lake\\logs\\lake-dashboard-rounds.log"' in run
+    assert "{checkout}\\logs" not in run
 
 
 def test_main_prints_every_measure(monkeypatch, tmp_path, capsys):
