@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.175",
+  "devkit_tag": "v0.11.176",
   "files": {
     ".claude/engineering-evidence.md": "c158ff0ab583ac1c88b064a6bc89d221f06631380f840e6a4bcc6427d3864d4a",
     ".claude/fixer.md": "35cd4797c879d4b5946e34724015732d56cbfae86497f70017f2fef0248d052b",
@@ -39,7 +39,7 @@
     "scripts/hooks/structure_check.py": "63f42451f52f5ad24a0690d1cc76790c62aab811b30a595030cfd7d380c349d3",
     "scripts/hooks/structure_scan.py": "0f3f2dcc8a8f2d6c2659d93fafb97395e4e563f660e404187c1f2b4741831b40",
     "scripts/hooks/tests/conftest.py": "8318bc9f7d269703d3af20ecb4b495b8d947c03d3185dc3c9285bd7d9af5fd48",
-    "scripts/hooks/tests/test_ci_workflow_contract.py": "8cb0c4f13c55f471bf59573e15f39291ac168fcf91c6e2d0415bb76e6a59bdbb",
+    "scripts/hooks/tests/test_ci_workflow_contract.py": "6c4fff8a52ee9b370fdbe6e73ca98d789d14e1cf909ac106dde36c6da41c5e1c",
     "scripts/hooks/tests/test_code_text.py": "89e0c5d378e12fd8da9a11c8dd6611634b872eb2945ebb18bba30c286bad5db5",
     "scripts/hooks/tests/test_codex_hook_adapter.py": "81366fe9e5d9fdb8bf646bd2d159bb1bcd7e2d5b8545e1cd8ac0789a82ab27b4",
     "scripts/hooks/tests/test_codex_session_start.py": "07ae427307859e4e583ccacdfb78afdca8148e3872d0f2afa93a38d7b321ead0",
