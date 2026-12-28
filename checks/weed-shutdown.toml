@@ -1,26 +1,34 @@
 # An acceptance check (devkit's `scripts/acceptance.py`, `.claude/rules/local-e2e.md`).
 #
 # Windows names every program still running 5 s into a shutdown in the System log
-# (winsrvext 100). Both of the owner's reported shutdowns had weed.exe among them, and
-# weed.exe has no window, so the shutdown screen listed it without a name. This counts
-# the owner's own shutdowns since the deployed storage-node.py last changed, and those
-# weed.exe held up. Until 2026-12-27 it looked for those events under a provider name
-# Windows does not use on this PC, so it could not have seen one.
+# (winsrvext 100, 101), and any that refuses one or is ended as hung in the Application log.
+# Both of the owner's reported shutdowns had weed.exe among them, and weed.exe has no window,
+# so the shutdown screen listed it without a name. Until 2026-12-28 this counted weed.exe
+# alone. The owner complained of a nameless program, and on 2026-12-25 another with no
+# window, syncthing.exe, held up a shutdown this called clean. Now every program Windows
+# names counts, since the last install of what ends it: storage-node.py for weed.exe and its
+# pythonw.exe, archive-sync.py for syncthing.exe, tvshell's helper for any other.
 
 request = "Some nameless program was preventing shutdown last night and wouldn't close - can you please find out what it is? ... It just happened again. I rebooted PC and there's a nameless program that wouldn't close."
 symptom = "On shutting down (2026-12-15 00:09) and restarting (2026-12-16 18:19) DESKTOP-ML5F3PJ, Windows showed a nameless program that would not close; the System log named weed.exe as delaying system shutdown after 5000 ms both times."
 asked = "2026-12-16"
 on = "DESKTOP-ML5F3PJ"
-# Nothing to judge until the owner next shuts down or restarts this PC.
+# Nothing to judge until the owner next shuts down or restarts this PC with weed.exe running,
+# as last seen in the 90 minutes before. A shutdown it was not seen before is no case.
 case = "shutdowns"
 
 run = [
-  '"{python}" "{checkout}\checks\shutdown_delays.py" --since-file "{home}\AppData\Local\seaweedfs\storage-node.py"',
+  '"{python}" "{checkout}\checks\weed_shutdown.py" "{home}\AppData\Local\seaweedfs" --supervisor "{home}\AppData\Local\Syncthing\archive-sync.py" --helper "{home}\TvShell\TvShell.exe"',
 ]
 
 [measure.shutdowns]
 min = 1
 
-# No shutdown held up by weed.exe.
+# No shutdown held up by weed.exe, or by the pythonw.exe that runs it.
 [measure.weed_delays]
+max = 0
+
+# Nor by any other program: the owner's nameless one is whichever Windows showed.
+# `delayed_by` in the output names them.
+[measure.programs_in_the_way]
 max = 0
