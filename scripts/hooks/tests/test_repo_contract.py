@@ -804,8 +804,9 @@ FEEDBACK_LOOP_CLAUSES = (
 
 
 def _instruction_files() -> list[Path]:
-    """Every CLAUDE.md in the repo, skipping generated and vendor trees."""
-    skip = ("node_modules", ".venv", "templates")
+    """Every CLAUDE.md in the repo, skipping generated and vendor trees, and `logs`, where
+    an acceptance check may have kept another project's files."""
+    skip = ("node_modules", ".venv", "templates", "logs")
     return [
         p
         for p in REPO_ROOT.rglob("CLAUDE.md")
