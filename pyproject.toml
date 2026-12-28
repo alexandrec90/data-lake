@@ -35,7 +35,10 @@ research = [
 # package itself never connects -- a consumer hands it a session -- so only the dashboard
 # needs one of its own.
 dashboard = [
-    "psycopg[binary]>=3.1",
+    # The bare name carries the floor: Dependabot never updates a package declared only with
+    # an extra (dependabot/dependabot-core#16431).
+    "psycopg>=3.1",
+    "psycopg[binary]",
 ]
 
 [dependency-groups]
