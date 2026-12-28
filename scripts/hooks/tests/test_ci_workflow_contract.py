@@ -40,6 +40,7 @@ not assume the project's environment holds anything but the standard library.
 
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 from conftest import REPO_ROOT
@@ -451,6 +452,56 @@ def test_update_entries_are_read_per_entry():
     assert _floor_raisers(
         "updates:\n  - package-ecosystem: uv\n  - package-ecosystem: npm\n    versioning-strategy: widen\n"
     ) == ["uv (no versioning-strategy)"]
+
+
+def _names_only_with_an_extra(pyproject: str) -> list[str]:
+    """The packages a `pyproject.toml` declares as `name[extra]` and never as plain `name`."""
+    data = tomllib.loads(pyproject)
+    project = data.get("project", {})
+    lists = [
+        project.get("dependencies", []),
+        *project.get("optional-dependencies", {}).values(),
+        *data.get("dependency-groups", {}).values(),
+    ]
+    bare: set[str] = set()
+    with_extra: set[str] = set()
+    for requirement in (item for group in lists for item in group):
+        # A dependency group may also hold an `{include-group = ...}` table.
+        if isinstance(requirement, str) and (
+            match := re.match(r"\s*([A-Za-z0-9._-]+)\s*(\[)?", requirement)
+        ):
+            name = re.sub(r"[-_.]+", "-", match[1]).lower()
+            (with_extra if match[2] else bare).add(name)
+    return sorted(with_extra - bare)
+
+
+def test_every_dependency_with_an_extra_is_declared_bare_too():
+    """Dependabot's uv updater looks `psycopg[binary]` up in `uv.lock` under that whole
+    name, where the entry is plain `psycopg`, and so finds no current version. Under
+    `lockfile-only` it logs `No update possible` and the run ends green: the package is
+    never updated and nothing says so (dependabot/dependabot-core#16431).
+    """
+    pyproject = REPO_ROOT / "pyproject.toml"
+    if not pyproject.is_file() or not DEPENDABOT.is_file():
+        return
+    if "uv" not in {ecosystem for ecosystem, _ in _update_entries(_read(DEPENDABOT))}:
+        return
+    names = _names_only_with_an_extra(_read(pyproject))
+    assert not names, (
+        f"pyproject.toml declares {', '.join(names)} only with an extra, which Dependabot "
+        "never updates. Declare the bare name with the floor beside it, then run `uv lock`:\n\n"
+        '    "psycopg>=3.2",\n    "psycopg[binary]",\n'
+    )
+
+
+def test_an_extra_without_its_bare_name_is_found_in_every_list():
+    text = (
+        '[project]\ndependencies = ["psycopg[binary]>=3.2", "Foo_Bar[x]", "httpx>=0.27"]\n'
+        '[project.optional-dependencies]\ndev = ["foo-bar>=1", "moto [s3]>=5"]\n'
+        '[dependency-groups]\nlint = ["uvicorn[standard]"]\nall = [{include-group = "lint"}]\n'
+    )
+    assert _names_only_with_an_extra(text) == ["moto", "psycopg", "uvicorn"]
+    assert _names_only_with_an_extra("[tool.ruff]\n") == []
 
 
 FROZEN = re.compile(r"\buv\s+(?:sync|run)\b[^\n]*\s--frozen\b|^\s*UV_FROZEN\s*:")
