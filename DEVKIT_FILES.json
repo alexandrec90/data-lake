@@ -1,5 +1,5 @@
 {
-  "devkit_tag": "v0.11.173",
+  "devkit_tag": "v0.11.174",
   "files": {
     ".claude/engineering-evidence.md": "c158ff0ab583ac1c88b064a6bc89d221f06631380f840e6a4bcc6427d3864d4a",
     ".claude/fixer.md": "35cd4797c879d4b5946e34724015732d56cbfae86497f70017f2fef0248d052b",
@@ -61,7 +61,7 @@
     "scripts/hooks/tests/test_merge_dependabot_prs.py": "ccb4877dfd3f5bddc8d031260f476a1058deda36c4aedab3941c5d435b964299",
     "scripts/hooks/tests/test_project_dependabot.py": "eb52c4c8e1a3f5faed1491f7e6607ca6cd3eae06c5c6fc9eea3703160e8ac4a1",
     "scripts/hooks/tests/test_project_settings.py": "0cb3ba7d02be8dcd14f5cd901d0b02f4779fb10f5c9c65d3ca5d3fcf460c66b7",
-    "scripts/hooks/tests/test_repo_contract.py": "f0357ba8244b82728d5f6c71f92b812f75d4253531b5f274273b706381ecb1a9",
+    "scripts/hooks/tests/test_repo_contract.py": "9bdb58275becb6fea7c5e213e034113c4983e97d95b42aadd4028fad58c27e4d",
     "scripts/hooks/tests/test_report_harness_defect.py": "f35709dbfd8ccffa1b84f0ab310a506a347be730d97e512b88404435b844c3ac",
     "scripts/hooks/tests/test_report_workflow_failure.py": "6455b008a1039ef7111c8d98cb222305bb40f8ffbbdd3257701b2b8c372c5db3",
     "scripts/hooks/tests/test_runtime_errors.py": "26457847a358d0d8441916bde3e09c97f1679458037448b51f1ed8942a6734eb",
