@@ -144,7 +144,11 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-VERSION = "4.48"
+# Dependabot reads no version a script downloads, so this moves by hand or by devkit's fix
+# pass. Moving it changes nothing on a PC until `install` runs there, and until then the
+# checkout's `shell` and `fsck` look for a weed the PC lacks: queue that install in
+# `.devkit-queue/` in the same change, `when = "green"`, so the `E2E` job has run it first.
+VERSION = "4.60"
 # The large-disk build allows volumes past 32 GB. Every node must run the same build: the
 # two disagree on the on-disk offset width.
 ASSET = "windows_amd64_large_disk.zip"
